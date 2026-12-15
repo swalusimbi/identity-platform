@@ -793,6 +793,7 @@
         "tags": ["Users"],
         "operationId": "usersProvision",
         "summary": "Provision a user",
+        "description": "Requires users:write. Passing a non-empty roleIds list also requires roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,
@@ -948,7 +949,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsCreate",
         "summary": "Create a service account",
-        "description": "Creates a machine identity whose permissions are resolved live from its assigned roles.",
+        "description": "Creates a machine identity whose permissions are resolved live from its assigned roles. Requires service-accounts:write, plus roles:write when roleIds is non-empty.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,
@@ -1011,6 +1012,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsAssignRole",
         "summary": "Assign a role to a service account",
+        "description": "Requires service-accounts:write and roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [{ "$ref": "#/components/parameters/UuidId" }],
         "requestBody": {
@@ -1042,6 +1044,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsRevokeRole",
         "summary": "Revoke a role from a service account",
+        "description": "Requires service-accounts:write and roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/UuidId" },

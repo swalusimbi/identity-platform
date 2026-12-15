@@ -22,6 +22,7 @@ describe("Service accounts", () => {
       { resource: "service-accounts", action: "read" },
       { resource: "service-accounts", action: "write" },
       { resource: "api-keys", action: "read" },
+      { resource: "api-keys", action: "write" },
     ]);
     admin = await registerTestUser(
       client,
@@ -236,5 +237,70 @@ describe("Service accounts", () => {
 
     expect(assign.status).toBe(404);
     expect(assign.body.error).toBe("Role not found");
+  });
+
+  it("requires roles:write to attach or revoke service account roles", async () => {
+    // Plain API key with only service-accounts:write
+    const limitedKey = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "sa-write-only-key", scopes: ["service-accounts:write"] });
+    expect(limitedKey.status).toBe(201);
+    const keyHeader = { Authorization: `ApiKey ${limitedKey.body.key}` };
+
+    // Creating a service account with roles is rejected
+    const createWithRole = await request(app)
+      .post("/service-accounts")
+      .set(keyHeader)
+      .send({ name: "escalated-sa", roleIds: [usersReadRoleId] });
+    expect(createWithRole.status).toBe(403);
+    expect(createWithRole.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    // Creating a roleless service account still succeeds
+    const createPlain = await request(app)
+      .post("/service-accounts")
+      .set(keyHeader)
+      .send({ name: "plain-sa-by-limited-key" });
+    expect(createPlain.status).toBe(201);
+
+    // Assigning a role later is rejected
+    const assignDenied = await request(app)
+      .post(`/service-accounts/${createPlain.body.id}/roles`)
+      .set(keyHeader)
+      .send({ roleId: usersReadRoleId });
+    expect(assignDenied.status).toBe(403);
+    expect(assignDenied.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    // Revoking an existing role is also rejected without roles:write
+    const accountWithRole = await createServiceAccount([usersReadRoleId]);
+    const revokeDenied = await request(app)
+      .delete(`/service-accounts/${accountWithRole.id}/roles/${usersReadRoleId}`)
+      .set(keyHeader);
+    expect(revokeDenied.status).toBe(403);
+    expect(revokeDenied.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    // Same guard for JWT users holding only service-accounts:write
+    const limitedClient = await createTestClient("sa-write-only-client");
+    await seedDefaultRole(limitedClient.id, [
+      { resource: "service-accounts", action: "write" },
+    ]);
+    const limitedUser = await registerTestUser(
+      limitedClient,
+      "sa-write-only-user@example.com"
+    );
+    const { db } = await import("../src/db");
+    const { roles } = await import("../src/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [tenantRole] = await db
+      .select({ id: roles.id })
+      .from(roles)
+      .where(eq(roles.clientId, limitedClient.id));
+
+    const userCreateWithRole = await request(app)
+      .post("/service-accounts")
+      .set(auth(limitedUser.accessToken))
+      .send({ name: "user-escalated-sa", roleIds: [tenantRole.id] });
+    expect(userCreateWithRole.status).toBe(403);
+    expect(userCreateWithRole.body.code).toBe("INSUFFICIENT_PERMISSIONS");
   });
 });

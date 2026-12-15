@@ -5,7 +5,7 @@ import { users, clients, roles, userRoles, refreshTokens } from "../db/schema";
 import { eq, and, inArray } from "drizzle-orm";
 import { authenticate, authenticatedClientId } from "../middleware/authenticate";
 import { apiLimiter } from "../middleware/rateLimit";
-import { requirePermission } from "../middleware/authorize";
+import { assertPermission, requirePermission } from "../middleware/authorize";
 import { createAccountToken } from "../services/accountToken";
 import { sendMail } from "../services/mailer";
 import { audit, auditActor } from "../services/audit";
@@ -38,6 +38,11 @@ router.post(
     const body = createUserSchema.parse(req.body);
     const clientId = authenticatedClientId(req);
     const email = body.email.toLowerCase();
+    const roleIds = body.roleIds ?? [];
+
+    if (roleIds.length > 0) {
+      assertPermission(req, "roles:write");
+    }
 
     const [client] = await db
       .select()
@@ -61,7 +66,6 @@ router.post(
     if (existing) throw AppError.conflict("Email already registered", "EMAIL_EXISTS");
 
     // Roles must belong to this client
-    const roleIds = body.roleIds ?? [];
     if (roleIds.length > 0) {
       const owned = await db
         .select({ id: roles.id })

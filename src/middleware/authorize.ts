@@ -3,6 +3,38 @@ import { hasScope } from "../services/apiKey";
 import { AppError } from "../utils/errors";
 
 /**
+ * Assert that the authenticated principal (JWT user or API key) holds a
+ * specific permission/scope. Throws AppError (401/403) otherwise.
+ */
+export function assertPermission(req: Request, permission: string): void {
+  // JWT-authenticated user
+  if (req.user) {
+    const perms = req.user.permissions || [];
+    if (hasScope(perms, permission)) {
+      return;
+    }
+
+    throw AppError.forbidden(
+      `Missing permission: ${permission}`,
+      "INSUFFICIENT_PERMISSIONS"
+    );
+  }
+
+  // API key-authenticated request
+  if (req.apiKey) {
+    if (hasScope(req.apiKey.scopes, permission)) {
+      return;
+    }
+    throw AppError.forbidden(
+      `API key missing scope: ${permission}`,
+      "INSUFFICIENT_SCOPE"
+    );
+  }
+
+  throw AppError.unauthorized("Authentication required", "UNAUTHENTICATED");
+}
+
+/**
  * Require a specific permission. Use after authenticate().
  *
  * Usage in routes:
@@ -14,37 +46,8 @@ import { AppError } from "../utils/errors";
  */
 export function requirePermission(permission: string) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    // JWT-authenticated user
-    if (req.user) {
-      const perms = req.user.permissions || [];
-      if (perms.includes("*") || perms.includes(permission)) {
-        return next();
-      }
-
-      // Check wildcard: "users:*" matches "users:delete"
-      const [resource] = permission.split(":");
-      if (perms.includes(`${resource}:*`)) {
-        return next();
-      }
-
-      throw AppError.forbidden(
-        `Missing permission: ${permission}`,
-        "INSUFFICIENT_PERMISSIONS"
-      );
-    }
-
-    // API key-authenticated request
-    if (req.apiKey) {
-      if (hasScope(req.apiKey.scopes, permission)) {
-        return next();
-      }
-      throw AppError.forbidden(
-        `API key missing scope: ${permission}`,
-        "INSUFFICIENT_SCOPE"
-      );
-    }
-
-    throw AppError.unauthorized("Authentication required", "UNAUTHENTICATED");
+    assertPermission(req, permission);
+    return next();
   };
 }
 
@@ -53,14 +56,26 @@ export function requirePermission(permission: string) {
  */
 export function requireAnyPermission(...permissions: string[]) {
   return (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user && !req.apiKey) {
+      throw AppError.unauthorized("Authentication required", "UNAUTHENTICATED");
+    }
+
     for (const perm of permissions) {
       try {
-        requirePermission(perm)(req, _res, () => {});
+        assertPermission(req, perm);
         return next(); // First match wins
       } catch {
         continue;
       }
     }
+
+    if (req.apiKey) {
+      throw AppError.forbidden(
+        `API key requires one of: ${permissions.join(", ")}`,
+        "INSUFFICIENT_SCOPE"
+      );
+    }
+
     throw AppError.forbidden(
       `Requires one of: ${permissions.join(", ")}`,
       "INSUFFICIENT_PERMISSIONS"
