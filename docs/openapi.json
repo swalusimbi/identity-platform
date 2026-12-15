@@ -379,6 +379,7 @@
         "tags": ["OAuth"],
         "operationId": "oauthCallback",
         "summary": "Handle provider callback",
+        "description": "Exchanges the provider code and redirects to the registered redirect_uri with either a one-time code or an error query parameter (provider error, exchange_failed, profile_failed, email_unverified, registration_disabled, account_mismatch or account_inactive). When linking an OAuth provider to an unverified password account, clears the unverified password and revokes active refresh tokens.",
         "parameters": [
           { "$ref": "#/components/parameters/OAuthProvider" },
           { "name": "code", "in": "query", "required": false, "schema": { "type": "string" } },
@@ -425,7 +426,7 @@
         "tags": ["Verification"],
         "operationId": "authVerify",
         "summary": "Verify a JWT or API key remotely",
-        "description": "Checks credential validity, application audience and an optional required permission.",
+        "description": "Checks credential validity, application audience and an optional required permission. For JWTs, verifies live user and client active status and evaluates and returns current database permissions.",
         "requestBody": {
           "required": true,
           "content": {
@@ -792,6 +793,7 @@
         "tags": ["Users"],
         "operationId": "usersProvision",
         "summary": "Provision a user",
+        "description": "Requires users:write. Passing a non-empty roleIds list also requires roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,
@@ -874,7 +876,7 @@
         "tags": ["API keys"],
         "operationId": "apiKeysCreate",
         "summary": "Create an API key",
-        "description": "Creates a scoped client credential. The complete key is returned once and cannot be retrieved later.",
+        "description": "Creates a scoped client credential. Requires api-keys:write and every requested scope (wildcards included) must be covered by the caller's own permissions or scopes. The complete key is returned once and cannot be retrieved later.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,
@@ -947,7 +949,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsCreate",
         "summary": "Create a service account",
-        "description": "Creates a machine identity whose permissions are resolved live from its assigned roles.",
+        "description": "Creates a machine identity whose permissions are resolved live from its assigned roles. Requires service-accounts:write, plus roles:write when roleIds is non-empty.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,
@@ -1010,6 +1012,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsAssignRole",
         "summary": "Assign a role to a service account",
+        "description": "Requires service-accounts:write and roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [{ "$ref": "#/components/parameters/UuidId" }],
         "requestBody": {
@@ -1041,6 +1044,7 @@
         "tags": ["Service accounts"],
         "operationId": "serviceAccountsRevokeRole",
         "summary": "Revoke a role from a service account",
+        "description": "Requires service-accounts:write and roles:write.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/UuidId" },

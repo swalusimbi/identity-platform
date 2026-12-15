@@ -9,8 +9,8 @@ Service account management APIs require an authenticated principal from the same
 | Capability | Required permission |
 |---|---|
 | List service accounts | `service-accounts:read` |
-| Create or update a service account | `service-accounts:write` |
-| Assign or revoke service account roles | `service-accounts:write` |
+| Create or update a service account | `service-accounts:write` (plus `roles:write` if `roleIds` is non-empty on creation) |
+| Assign or revoke service account roles | `service-accounts:write` and `roles:write` |
 | Create a key for a service account | `service-accounts:write` |
 
 Every role assignment is checked against the caller's client. The platform refuses to attach another client's role to a service account.

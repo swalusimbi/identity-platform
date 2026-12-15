@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import request from "supertest";
 import app from "../src/app";
+import { hasScope } from "../src/services/apiKey";
 import {
   createTestClient,
   registerTestUser,
@@ -18,6 +19,9 @@ describe("API keys", () => {
     await seedDefaultRole(client.id, [
       { resource: "api-keys", action: "read" },
       { resource: "api-keys", action: "write" },
+      { resource: "deploys", action: "write" },
+      { resource: "meters", action: "*" },
+      { resource: "roles", action: "read" },
     ]);
     admin = await registerTestUser(client, "apikeys-admin@example.com");
   });
@@ -157,5 +161,74 @@ describe("API keys", () => {
       .set(auth(peon.accessToken))
       .send({ name: "sneaky-key" });
     expect(res.status).toBe(403);
+  });
+
+  it("attenuates plain API key scopes to the caller's permissions", async () => {
+    // Caller lacks global wildcard, audit:read and deploys:*
+    const starDenied = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "superkey-attempt", scopes: ["*"] });
+    expect(starDenied.status).toBe(403);
+    expect(starDenied.body.code).toBe("INSUFFICIENT_PERMISSIONS");
+
+    const auditDenied = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "audit-attempt", scopes: ["audit:read"] });
+    expect(auditDenied.status).toBe(403);
+    expect(auditDenied.body.code).toBe("INSUFFICIENT_PERMISSIONS");
+
+    const wildcardDenied = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "wildcard-attempt", scopes: ["deploys:*"] });
+    expect(wildcardDenied.status).toBe(403);
+    expect(wildcardDenied.body.code).toBe("INSUFFICIENT_PERMISSIONS");
+
+    const emptyScope = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "empty-scope", scopes: [""] });
+    expect(emptyScope.status).toBe(400);
+
+    // An API key with api-keys:write and meters:* can delegate meters:read and meters:*, not * or roles:read
+    const delegator = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "delegator-key", scopes: ["api-keys:write", "meters:*"] });
+    expect(delegator.status).toBe(201);
+    const keyHeader = { Authorization: `ApiKey ${delegator.body.key}` };
+
+    const narrow = await request(app)
+      .post("/api-keys")
+      .set(keyHeader)
+      .send({ name: "narrow-meter-key", scopes: ["meters:read"] });
+    expect(narrow.status).toBe(201);
+
+    const sameWildcard = await request(app)
+      .post("/api-keys")
+      .set(keyHeader)
+      .send({ name: "same-meter-wildcard", scopes: ["meters:*"] });
+    expect(sameWildcard.status).toBe(201);
+
+    const keyStarDenied = await request(app)
+      .post("/api-keys")
+      .set(keyHeader)
+      .send({ name: "key-star-attempt", scopes: ["*"] });
+    expect(keyStarDenied.status).toBe(403);
+    expect(keyStarDenied.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    const keyOtherDenied = await request(app)
+      .post("/api-keys")
+      .set(keyHeader)
+      .send({ name: "key-roles-attempt", scopes: ["roles:read"] });
+    expect(keyOtherDenied.status).toBe(403);
+    expect(keyOtherDenied.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    // Scope matching stays strictly transitive (*:* must never satisfy *)
+    expect(hasScope(["*:*"], "*")).toBe(false);
+    expect(hasScope(["meters:*"], "*")).toBe(false);
+    expect(hasScope(["*"], "*")).toBe(true);
   });
 });

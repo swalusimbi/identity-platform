@@ -45,6 +45,7 @@ beforeAll(async () => {
     { resource: "roles", action: "write" },
     { resource: "api-keys", action: "write" },
     { resource: "service-accounts", action: "write" },
+    { resource: "notes", action: "read" },
   ]);
   admin = await registerTestUser(client, "sdk-principals-admin@example.com");
 
@@ -170,7 +171,8 @@ describe("machine principals through the SDK", () => {
     const foreign = await request(app)
       .post("/api-keys")
       .set(auth(otherAdmin.accessToken))
-      .send({ name: "foreign-key", scopes: ["*"] });
+      .send({ name: "foreign-key", scopes: ["api-keys:write"] });
+    expect(foreign.status).toBe(201);
 
     const res = await request(consumerApp(sdk))
       .get("/machine")

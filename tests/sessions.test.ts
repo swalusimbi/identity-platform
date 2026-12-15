@@ -49,7 +49,8 @@ describe("sessions API", () => {
     const key = await request(app)
       .post("/api-keys")
       .set(auth(admin.accessToken))
-      .send({ name: "sessions-key", scopes: ["*"] });
+      .send({ name: "sessions-key", scopes: ["api-keys:write"] });
+    expect(key.status).toBe(201);
 
     const res = await request(app)
       .get("/sessions")

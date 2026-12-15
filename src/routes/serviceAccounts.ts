@@ -10,7 +10,7 @@ import {
 } from "../db/schema";
 import { authenticate, authenticatedClientId } from "../middleware/authenticate";
 import { apiLimiter } from "../middleware/rateLimit";
-import { requirePermission } from "../middleware/authorize";
+import { assertPermission, requirePermission } from "../middleware/authorize";
 import { generateApiKey } from "../services/apiKey";
 import { audit, auditActor } from "../services/audit";
 import {
@@ -115,6 +115,10 @@ router.post(
     const clientId = authenticatedClientId(req);
     const roleIds = [...new Set(body.roleIds)];
 
+    if (roleIds.length > 0) {
+      assertPermission(req, "roles:write");
+    }
+
     await assertRolesBelongToClient(roleIds, clientId);
 
     const [account] = await db
@@ -205,6 +209,7 @@ router.patch(
 router.post(
   "/:id/roles",
   requirePermission("service-accounts:write"),
+  requirePermission("roles:write"),
   async (req: Request, res: Response) => {
     const serviceAccountId = z.string().uuid().parse(req.params.id);
     const { roleId } = assignRoleSchema.parse(req.body);
@@ -238,6 +243,7 @@ router.post(
 router.delete(
   "/:id/roles/:roleId",
   requirePermission("service-accounts:write"),
+  requirePermission("roles:write"),
   async (req: Request, res: Response) => {
     const serviceAccountId = z.string().uuid().parse(req.params.id);
     const roleId = z.string().uuid().parse(req.params.roleId);

@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import request from "supertest";
 import { createHash, randomBytes } from "crypto";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import app from "../src/app";
 import { db } from "../src/db";
-import { users } from "../src/db/schema";
+import { auditLogs, users } from "../src/db/schema";
 import { env } from "../src/utils/env";
 import {
   encryptState,
@@ -18,6 +18,8 @@ import {
   createTestClient,
   refreshOperationId,
   registerTestUser,
+  seedDefaultRole,
+  uniqueIp,
   TestClient,
   TestUser,
 } from "./helpers";
@@ -110,6 +112,8 @@ describe("GET /auth/oauth/:provider (initiate)", () => {
     expect(url.searchParams.get("redirect_uri")).toBe(
       `${process.env.SERVICE_URL}/auth/oauth/google/callback`
     );
+    expect(url.searchParams.get("access_type")).toBeNull();
+    expect(url.searchParams.get("prompt")).toBeNull();
 
     const state = decryptState(url.searchParams.get("state")!);
     expect(state.clientId).toBe(client.clientId);
@@ -529,7 +533,12 @@ describe("OAuth callback transaction binding", () => {
       }
       if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
         return new Response(
-          JSON.stringify({ email: "callback-user@example.com", id: "google-1", name: "CB" }),
+          JSON.stringify({
+            email: "callback-user@example.com",
+            verified_email: true,
+            id: "google-1",
+            name: "CB",
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
@@ -634,18 +643,32 @@ describe("OAuth callback failure redirects", () => {
 
   const behavior = {
     exchangeStatus: 200,
+    exchangeBody: null as unknown,
+    exchangeThrow: null as Error | null,
+    exchangeRaw: null as string | null,
     profileStatus: 200,
+    profileThrow: null as Error | null,
+    profileRaw: null as string | null,
     googleId: "google-1",
-    email: "cb-fail@example.com",
+    googleEmailVerified: true as boolean | undefined,
+    email: "cb-fail@example.com" as string | undefined,
     githubEmailVerified: true,
+    sawSignals: [] as Array<AbortSignal | null | undefined>,
   };
 
   beforeEach(() => {
     behavior.exchangeStatus = 200;
+    behavior.exchangeBody = null;
+    behavior.exchangeThrow = null;
+    behavior.exchangeRaw = null;
     behavior.profileStatus = 200;
+    behavior.profileThrow = null;
+    behavior.profileRaw = null;
     behavior.googleId = "google-1";
+    behavior.googleEmailVerified = true;
     behavior.email = "cb-fail@example.com";
     behavior.githubEmailVerified = true;
+    behavior.sawSignals = [];
   });
 
   beforeAll(async () => {
@@ -665,8 +688,9 @@ describe("OAuth callback failure redirects", () => {
       clientSecret: res.body.clientSecret,
     };
 
-    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      behavior.sawSignals.push(init?.signal);
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), {
           status,
@@ -677,14 +701,30 @@ describe("OAuth callback failure redirects", () => {
         url.startsWith("https://oauth2.googleapis.com/token") ||
         url.startsWith("https://github.com/login/oauth/access_token")
       ) {
+        if (behavior.exchangeThrow) throw behavior.exchangeThrow;
+        if (behavior.exchangeRaw !== null) {
+          return new Response(behavior.exchangeRaw, { status: 200 });
+        }
         if (behavior.exchangeStatus !== 200) {
           return json({ error: "upstream detail that must never leak" }, behavior.exchangeStatus);
+        }
+        if (behavior.exchangeBody !== null) {
+          return json(behavior.exchangeBody, 200);
         }
         return json({ access_token: "provider-token", token_type: "Bearer" });
       }
       if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
+        if (behavior.profileThrow) throw behavior.profileThrow;
+        if (behavior.profileRaw !== null) {
+          return new Response(behavior.profileRaw, { status: 200 });
+        }
         if (behavior.profileStatus !== 200) return json({}, behavior.profileStatus);
-        return json({ email: behavior.email, id: behavior.googleId, name: "CB" });
+        return json({
+          email: behavior.email,
+          verified_email: behavior.googleEmailVerified,
+          id: behavior.googleId,
+          name: "CB",
+        });
       }
       if (url.startsWith("https://api.github.com/user/emails")) {
         return json([
@@ -692,6 +732,7 @@ describe("OAuth callback failure redirects", () => {
         ]);
       }
       if (url.startsWith("https://api.github.com/user")) {
+        if (behavior.profileThrow) throw behavior.profileThrow;
         return json({ id: 7788, login: "cbfail", name: null, email: null });
       }
       throw new Error(`Unexpected fetch in test: ${url}`);
@@ -751,6 +792,68 @@ describe("OAuth callback failure redirects", () => {
     expect(back.searchParams.get("state")).toBe("cs-unverified");
   });
 
+  it("redirects a Google account with unverified or missing email", async () => {
+    behavior.googleEmailVerified = false;
+    const state1 = await initiate("google", "cs-google-unverified");
+    const res1 = await callback("google", state1);
+    expect(res1.status).toBe(302);
+    const back1 = new URL(res1.headers.location);
+    expect(back1.searchParams.get("error")).toBe("email_unverified");
+    expect(back1.searchParams.get("state")).toBe("cs-google-unverified");
+
+    behavior.googleEmailVerified = true;
+    behavior.email = "";
+    const state2 = await initiate("google");
+    const res2 = await callback("google", state2);
+    expect(res2.status).toBe(302);
+    expect(new URL(res2.headers.location).searchParams.get("error")).toBe("email_unverified");
+  });
+
+  it("maps GitHub HTTP 200 token errors to exchange_failed", async () => {
+    behavior.exchangeBody = {
+      error: "bad_verification_code",
+      error_description: "The code passed is incorrect or expired.",
+    };
+    const callsBefore = fetchSpy.mock.calls.length;
+    const state = await initiate("github", "cs-gh-200-err");
+
+    const res = await callback("github", state);
+    expect(res.status).toBe(302);
+    const back = new URL(res.headers.location);
+    expect(back.searchParams.get("error")).toBe("exchange_failed");
+    expect(back.searchParams.get("state")).toBe("cs-gh-200-err");
+    // Only the token endpoint was called; /user was never reached
+    expect(fetchSpy.mock.calls.length - callsBefore).toBe(1);
+    expect(behavior.sawSignals[0]).toBeInstanceOf(AbortSignal);
+  });
+
+  it("redirects cleanly on provider network, timeout and parse failures", async () => {
+    behavior.exchangeThrow = new TypeError("fetch failed");
+    const exNet = await callback("google", await initiate("google", "cs-net"));
+    expect(exNet.status).toBe(302);
+    expect(new URL(exNet.headers.location).searchParams.get("error")).toBe("exchange_failed");
+    expect(new URL(exNet.headers.location).searchParams.get("state")).toBe("cs-net");
+
+    behavior.exchangeThrow = null;
+    behavior.exchangeRaw = "<html>bad gateway</html>";
+    const exParse = await callback("google", await initiate("google"));
+    expect(exParse.status).toBe(302);
+    expect(new URL(exParse.headers.location).searchParams.get("error")).toBe("exchange_failed");
+
+    behavior.exchangeRaw = null;
+    behavior.profileThrow = new DOMException("The operation timed out", "TimeoutError");
+    const profNet = await callback("google", await initiate("google"));
+    expect(profNet.status).toBe(302);
+    expect(new URL(profNet.headers.location).searchParams.get("error")).toBe("profile_failed");
+
+    behavior.profileThrow = null;
+    behavior.profileRaw = "not-json";
+    const profParse = await callback("google", await initiate("google"));
+    expect(profParse.status).toBe(302);
+    expect(new URL(profParse.headers.location).searchParams.get("error")).toBe("profile_failed");
+    expect(behavior.sawSignals.every((s) => s instanceof AbortSignal)).toBe(true);
+  });
+
   it("redirects an email already linked to another provider identity", async () => {
     behavior.email = "cb-mismatch@example.com";
     const first = await callback("google", await initiate("google"));
@@ -775,5 +878,280 @@ describe("OAuth callback failure redirects", () => {
     const res = await callback("google", await initiate("google"));
     expect(res.status).toBe(302);
     expect(new URL(res.headers.location).searchParams.get("error")).toBe("account_inactive");
+  });
+});
+
+describe("OAuth registration policy and account linking security", () => {
+  let openClient: TestClient;
+  let closedClient: TestClient;
+  let closedAdmin: TestUser;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  const providerProfile = {
+    email: "placeholder@example.com",
+    googleId: "google-sec-1",
+  };
+
+  beforeAll(async () => {
+    openClient = await createTestClient("oauth-linking-open-app", {
+      redirectUris: [REDIRECT_URI],
+    });
+
+    // Provision a client, seed a provisioning admin, then close self-registration
+    closedClient = await createTestClient("oauth-linking-closed-app", {
+      redirectUris: [REDIRECT_URI],
+    });
+    await seedDefaultRole(closedClient.id, [
+      { resource: "users", action: "write" },
+    ]);
+    closedAdmin = await registerTestUser(
+      closedClient,
+      "closed-admin@example.com"
+    );
+    const closeRes = await request(app)
+      .patch(`/clients/${closedClient.id}`)
+      .set("X-Admin-Key", ADMIN_KEY)
+      .send({ allowUserRegistration: false });
+    expect(closeRes.status).toBe(200);
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.startsWith("https://oauth2.googleapis.com/token")) {
+        return json({ access_token: "provider-token", token_type: "Bearer" });
+      }
+      if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
+        return json({
+          email: providerProfile.email,
+          verified_email: true,
+          id: providerProfile.googleId,
+          name: "OAuth User",
+        });
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    });
+  });
+
+  afterAll(() => {
+    fetchSpy.mockRestore();
+  });
+
+  async function runGoogleOAuth(
+    targetClient: TestClient,
+    email: string,
+    googleId: string,
+    consumerState?: string
+  ) {
+    providerProfile.email = email;
+    providerProfile.googleId = googleId;
+
+    const init = await request(app).get("/auth/oauth/google").query({
+      client_id: targetClient.clientId,
+      redirect_uri: REDIRECT_URI,
+      ...(consumerState && { state: consumerState }),
+    });
+    expect(init.status).toBe(302);
+    const platformState = new URL(init.headers.location).searchParams.get("state")!;
+
+    return request(app)
+      .get("/auth/oauth/google/callback")
+      .query({ code: "provider-code", state: platformState });
+  }
+
+  it("refuses unprovisioned OAuth sign-in when allowUserRegistration is false", async () => {
+    const cb = await runGoogleOAuth(
+      closedClient,
+      "unprovisioned-oauth@example.com",
+      "google-unprov-1",
+      "cs-closed-1"
+    );
+
+    expect(cb.status).toBe(302);
+    const back = new URL(cb.headers.location);
+    expect(back.origin + back.pathname).toBe(REDIRECT_URI);
+    expect(back.searchParams.get("error")).toBe("registration_disabled");
+    expect(back.searchParams.get("state")).toBe("cs-closed-1");
+    expect(back.searchParams.get("code")).toBeNull();
+
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          eq(users.clientId, closedClient.id),
+          eq(users.email, "unprovisioned-oauth@example.com")
+        )
+      );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("allows pre-provisioned users to sign in via OAuth when allowUserRegistration is false", async () => {
+    const provisioned = await request(app)
+      .post("/users")
+      .set("Authorization", `Bearer ${closedAdmin.accessToken}`)
+      .send({ email: "provisioned-oauth@example.com", sendInvite: false });
+    expect(provisioned.status).toBe(201);
+
+    const cb = await runGoogleOAuth(
+      closedClient,
+      "provisioned-oauth@example.com",
+      "google-prov-1"
+    );
+
+    expect(cb.status).toBe(302);
+    const back = new URL(cb.headers.location);
+    const code = back.searchParams.get("code");
+    expect(code).toBeTruthy();
+    expect(back.searchParams.get("error")).toBeNull();
+
+    const tokenRes = await request(app).post("/auth/oauth/token").send({
+      code,
+      clientId: closedClient.clientId,
+      clientSecret: closedClient.clientSecret,
+      redirectUri: REDIRECT_URI,
+    });
+    expect(tokenRes.status).toBe(200);
+    expect(tokenRes.body.user.id).toBe(provisioned.body.id);
+  });
+
+  it("clears unverified password and revokes sessions when linking OAuth", async () => {
+    // Attacker pre-registers the victim's email before the victim ever signs in
+    const attacker = await registerTestUser(
+      openClient,
+      "pre-takeover@example.com",
+      "attacker-password-1"
+    );
+
+    // Victim signs in with Google (verified email)
+    const cb = await runGoogleOAuth(
+      openClient,
+      "pre-takeover@example.com",
+      "google-victim-1"
+    );
+    expect(cb.status).toBe(302);
+    const code = new URL(cb.headers.location).searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    // Victim completes the OAuth exchange
+    const exchange = await request(app).post("/auth/oauth/token").send({
+      code,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      redirectUri: REDIRECT_URI,
+    });
+    expect(exchange.status).toBe(200);
+    expect(exchange.body.user.id).toBe(attacker.id);
+
+    // Unverified password is gone and the account is now linked and verified
+    const [row] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, attacker.id));
+    expect(row.passwordHash).toBeNull();
+    expect(row.emailVerified).toBe(true);
+    expect(row.oauthProvider).toBe("google");
+    expect(row.oauthProviderId).toBe("google-victim-1");
+
+    // Attacker's password login fails
+    const pwLogin = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: attacker.email,
+        password: attacker.password,
+        clientId: openClient.clientId,
+        clientSecret: openClient.clientSecret,
+      });
+    expect(pwLogin.status).toBe(401);
+    expect(pwLogin.body.code).toBe("INVALID_CREDENTIALS");
+
+    // Attacker's pre-existing refresh token is revoked
+    const refresh = await request(app).post("/auth/refresh").send({
+      refreshToken: attacker.refreshToken,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      operationId: refreshOperationId(),
+    });
+    expect(refresh.status).toBe(401);
+
+    // Audit trail records the link with passwordCleared: true
+    const linkedLogs = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, openClient.id),
+          eq(auditLogs.action, "oauth.linked"),
+          eq(auditLogs.actorId, attacker.id)
+        )
+      );
+    expect(linkedLogs).toHaveLength(1);
+    expect(linkedLogs[0].details).toEqual({
+      provider: "google",
+      passwordCleared: true,
+    });
+  });
+
+  it("preserves password and sessions when linking OAuth onto a verified account", async () => {
+    const existing = await registerTestUser(
+      openClient,
+      "verified-link@example.com",
+      "legit-password-1"
+    );
+    await db
+      .update(users)
+      .set({ emailVerified: true })
+      .where(eq(users.id, existing.id));
+
+    const cb = await runGoogleOAuth(
+      openClient,
+      "verified-link@example.com",
+      "google-verified-1"
+    );
+    expect(cb.status).toBe(302);
+    expect(new URL(cb.headers.location).searchParams.get("code")).toBeTruthy();
+
+    // Password login still works
+    const pwLogin = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: existing.email,
+        password: existing.password,
+        clientId: openClient.clientId,
+        clientSecret: openClient.clientSecret,
+      });
+    expect(pwLogin.status).toBe(200);
+
+    // Existing refresh token still works
+    const refresh = await request(app).post("/auth/refresh").send({
+      refreshToken: existing.refreshToken,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      operationId: refreshOperationId(),
+    });
+    expect(refresh.status).toBe(200);
+
+    // Audit trail records the link with passwordCleared: false
+    const linkedLogs = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, openClient.id),
+          eq(auditLogs.action, "oauth.linked"),
+          eq(auditLogs.actorId, existing.id)
+        )
+      );
+    expect(linkedLogs).toHaveLength(1);
+    expect(linkedLogs[0].details).toEqual({
+      provider: "google",
+      passwordCleared: false,
+    });
   });
 });

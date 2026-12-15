@@ -1,10 +1,11 @@
 import { Router, Request, Response } from "express";
-import { verifyAccessToken } from "../services/token";
+import { verifyAccessToken, TokenPayload } from "../services/token";
 import { hashApiKey, hasScope } from "../services/apiKey";
 import { db } from "../db";
-import { apiKeys, clients, serviceAccounts } from "../db/schema";
+import { apiKeys, clients, serviceAccounts, users } from "../db/schema";
 import { eq, and } from "drizzle-orm";
 import { getServiceAccountPermissions } from "../services/serviceAccount";
+import { getUserPermissions } from "../services/session";
 
 const router = Router();
 
@@ -37,40 +38,9 @@ router.post("/", async (req: Request, res: Response) => {
 
   // ─── JWT verification ─────────────────────────────────────
   if (token) {
+    let payload: TokenPayload;
     try {
-      const payload = await verifyAccessToken(token, audience);
-
-      // Optional: check a specific permission
-      if (requiredPermission) {
-        const perms = payload.permissions || [];
-        const [resource] = requiredPermission.split(":");
-        const hasIt =
-          perms.includes("*") ||
-          perms.includes(requiredPermission) ||
-          perms.includes(`${resource}:*`);
-
-        if (!hasIt) {
-          res.json({
-            valid: true,
-            authorized: false,
-            error: `Missing permission: ${requiredPermission}`,
-            code: "INSUFFICIENT_PERMISSIONS",
-          });
-          return;
-        }
-      }
-
-      res.json({
-        valid: true,
-        authorized: true,
-        user: {
-          id: payload.sub,
-          clientId: payload.cid,
-          email: payload.email,
-          permissions: payload.permissions,
-        },
-      });
-      return;
+      payload = await verifyAccessToken(token, audience);
     } catch (err: any) {
       res.json({
         valid: false,
@@ -80,6 +50,69 @@ router.post("/", async (req: Request, res: Response) => {
       });
       return;
     }
+
+    // Remote verification trades a platform round trip for immediacy
+    // (docs/contracts/sessions-and-tokens.md): check live user and
+    // client state plus current database permissions.
+    const [matched] = await db
+      .select({
+        id: users.id,
+        clientId: users.clientId,
+        email: users.email,
+      })
+      .from(users)
+      .innerJoin(
+        clients,
+        and(
+          eq(clients.id, users.clientId),
+          eq(clients.clientId, audience),
+          eq(clients.isActive, true)
+        )
+      )
+      .where(
+        and(
+          eq(users.id, payload.sub),
+          eq(users.clientId, payload.cid),
+          eq(users.isActive, true)
+        )
+      )
+      .limit(1);
+
+    if (!matched) {
+      res.json({
+        valid: false,
+        error: "Invalid token",
+        code: "TOKEN_INVALID",
+      });
+      return;
+    }
+
+    const livePermissions = [
+      ...new Set(await getUserPermissions(matched.id, matched.clientId)),
+    ];
+
+    // Optional: check a specific permission against live grants
+    if (requiredPermission && !hasScope(livePermissions, requiredPermission)) {
+      res.json({
+        valid: true,
+        authorized: false,
+        error: `Missing permission: ${requiredPermission}`,
+        code: "INSUFFICIENT_PERMISSIONS",
+      });
+      return;
+    }
+
+    res.json({
+      valid: true,
+      authorized: true,
+      user: {
+        id: matched.id,
+        clientId: matched.clientId,
+        email: matched.email,
+        permissions: livePermissions,
+      },
+    });
+    return;
   }
 
   // ─── API key verification ─────────────────────────────────

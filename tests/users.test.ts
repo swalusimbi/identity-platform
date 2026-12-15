@@ -33,6 +33,7 @@ describe("user management API", () => {
     await seedDefaultRole(client.id, [
       { resource: "users", action: "read" },
       { resource: "users", action: "write" },
+      { resource: "roles", action: "write" },
       { resource: "api-keys", action: "write" },
     ]);
     admin = await registerTestUser(client, "staff-admin@example.com");
@@ -198,6 +199,70 @@ describe("user management API", () => {
 
     expect(res.status).toBe(201);
     expect(sentMails).toHaveLength(1);
+  });
+
+  it("requires roles:write when provisioning a user with roleIds", async () => {
+    const role = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({ name: "staff-role-for-escalation-check" });
+    expect(role.status).toBe(201);
+
+    // An API key holding only users:write cannot attach roles
+    const keyRes = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "users-write-only-key", scopes: ["users:write"] });
+    expect(keyRes.status).toBe(201);
+
+    const deniedByKey = await request(app)
+      .post("/users")
+      .set("Authorization", `ApiKey ${keyRes.body.key}`)
+      .send({
+        email: "escalated-by-key@example.com",
+        roleIds: [role.body.id],
+        sendInvite: false,
+      });
+    expect(deniedByKey.status).toBe(403);
+    expect(deniedByKey.body.code).toBe("INSUFFICIENT_SCOPE");
+
+    // A JWT user holding only users:write cannot attach roles either
+    const limitedClient = await createTestClient("staff-users-write-only");
+    await seedDefaultRole(limitedClient.id, [
+      { resource: "users", action: "write" },
+    ]);
+    const limitedUser = await registerTestUser(
+      limitedClient,
+      "limited-provisioner@example.com"
+    );
+    const { db } = await import("../src/db");
+    const { roles } = await import("../src/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [limitedRole] = await db
+      .select({ id: roles.id })
+      .from(roles)
+      .where(eq(roles.clientId, limitedClient.id));
+
+    const deniedByUser = await request(app)
+      .post("/users")
+      .set(auth(limitedUser.accessToken))
+      .send({
+        email: "escalated-by-user@example.com",
+        roleIds: [limitedRole.id],
+        sendInvite: false,
+      });
+    expect(deniedByUser.status).toBe(403);
+    expect(deniedByUser.body.code).toBe("INSUFFICIENT_PERMISSIONS");
+
+    // Provisioning without roleIds still works with users:write alone
+    const allowedNoRoles = await request(app)
+      .post("/users")
+      .set(auth(limitedUser.accessToken))
+      .send({
+        email: "plain-provisioned@example.com",
+        sendInvite: false,
+      });
+    expect(allowedNoRoles.status).toBe(201);
   });
 
   it("requires users:write to provision", async () => {

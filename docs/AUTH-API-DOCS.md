@@ -219,6 +219,7 @@ Expected failures during the callback redirect to your registered `redirect_uri`
 | `exchange_failed` | The code could not be exchanged with the provider |
 | `profile_failed` | The provider profile could not be fetched |
 | `email_unverified` | The provider account has no verified email |
+| `registration_disabled` | Self registration is disabled for this client and the email has not been provisioned |
 | `account_mismatch` | The email is already linked to a different provider identity |
 | `account_inactive` | The user exists but is deactivated |
 
@@ -306,7 +307,7 @@ The public keys are cacheable. A typical app should cache them in-process and on
 
 **POST /auth/verify**
 
-Central verification endpoint.
+Central verification endpoint. For JWTs, this also checks live user and client active status and resolves current database permissions so sensitive operations can trade a round trip for immediate revocation.
 
 For Bearer JWTs, prefer local JWKS verification above. Keep this endpoint for:
 
@@ -445,7 +446,7 @@ Verification outcomes are 200s. `valid: false` comes with `TOKEN_EXPIRED`, `TOKE
 
 ### API keys (requires auth)
 
-**POST /api-keys**: generate a new API key (requires `api-keys:write`)
+**POST /api-keys**: generate a new API key (requires `api-keys:write`; every requested scope, wildcards included, must be covered by the caller's own permissions or scopes)
 
 ```json
 // Request
@@ -477,7 +478,7 @@ Verification outcomes are 200s. `valid: false` comes with `TOKEN_EXPIRED`, `TOKE
 
 Use service accounts when a workload needs a stable machine identity with role-based permissions. Plain scoped API keys remain the simpler choice for fixed one-off access.
 
-**POST /service-accounts**: create a service account (requires `service-accounts:write`)
+**POST /service-accounts**: create a service account (requires `service-accounts:write`, plus `roles:write` when `roleIds` is non-empty)
 
 ```json
 // Request
@@ -504,13 +505,13 @@ Use service accounts when a workload needs a stable machine identity with role-b
 
 **PATCH /service-accounts/:id**: update `name`, `description` or `isActive` (requires `service-accounts:write`). Setting `isActive: false` immediately makes every attached key unusable.
 
-**POST /service-accounts/:id/roles**: assign a role (requires `service-accounts:write`)
+**POST /service-accounts/:id/roles**: assign a role (requires `service-accounts:write` and `roles:write`)
 
 ```json
 { "roleId": "uuid" }
 ```
 
-**DELETE /service-accounts/:id/roles/:roleId**: revoke a role (requires `service-accounts:write`)
+**DELETE /service-accounts/:id/roles/:roleId**: revoke a role (requires `service-accounts:write` and `roles:write`)
 
 **POST /service-accounts/:id/api-keys**: create a key credential for the service account (requires `service-accounts:write`)
 
@@ -542,7 +543,7 @@ Service account keys carry no stored scopes. On every request the platform resol
 
 For invite-only tenants. Works with Bearer tokens and API keys, so an app backend can provision staff server to server with a `users:write` scoped key.
 
-**POST /users**: provision a user (requires `users:write`)
+**POST /users**: provision a user (requires `users:write`, plus `roles:write` when `roleIds` is non-empty)
 
 ```json
 // Request

@@ -21,7 +21,7 @@ Permission checks happen in two places with identical semantics:
 - **Inside consumers**, against the `permissions` claim of a locally verified access token. No platform involvement
 - **At the platform**, on the management APIs (`/users`, `/roles`, `/api-keys`, `/service-accounts`) and optionally through `POST /auth/verify` with a `requiredPermission`, where the response distinguishes `valid` (genuine artifact) from `authorized` (also holds the permission)
 
-Managing the authorization data itself requires, per capability: `roles:read` or `roles:write` for the role and permission catalog, `users:write` for provisioning and role material at invite time, `api-keys:read` or `api-keys:write` for plain keys and `service-accounts:read` or `service-accounts:write` for service accounts.
+Managing the authorization data itself requires, per capability: `roles:read` or `roles:write` for the role and permission catalog (and `roles:write` whenever assigning or revoking roles on users or service accounts), `users:write` for provisioning and deactivation, `api-keys:read` or `api-keys:write` for plain keys and `service-accounts:read` or `service-accounts:write` for service accounts.
 
 ## What is guaranteed
 
@@ -30,6 +30,7 @@ Managing the authorization data itself requires, per capability: `roles:read` or
 - **Service account permissions are live.** A service account key carries no scopes. Its account's roles are resolved on every API key authentication and every `/auth/verify` call
 - **Default roles are automatic.** Roles marked `isDefault` are assigned at registration and at first OAuth sign in, so a fresh user's first token already carries the intended baseline
 - **The management bootstrap is fixed.** Tenant bootstrap creates exactly eight permissions (`users`, `roles`, `api-keys` and `service-accounts`, each `read` and `write`) and binds them to the admin role it creates. A tenant's first admin can manage users, roles, keys and service accounts and nothing else until someone grants more
+- **Privilege boundaries prevent lateral escalation.** `roles:write` is the tenant RBAC superadmin grant: holders can create roles and permissions and attach any tenant role to users or service accounts, while `users:write` and `service-accounts:write` alone cannot assign roles (`POST /users` with `roleIds`, `POST /service-accounts` with `roleIds`, `POST /service-accounts/:id/roles` and `DELETE /service-accounts/:id/roles/:roleId` also require `roles:write`). Plain API keys created through `POST /api-keys` are scope-attenuated: every requested scope (including wildcards such as `resource:*` or `*`) must be covered by the caller's own permissions or scopes
 
 ## What consumers may assume
 

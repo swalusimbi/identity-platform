@@ -6,7 +6,7 @@ Everything that happens to an account after it exists: invites, password reset, 
 
 - The mail requesting endpoints (`/auth/password/forgot`, `/auth/email/send-verification`) and the consuming endpoints (`/auth/password/reset`, `/auth/email/verify`): application backends with client credentials, on behalf of a user who may not be signed in
 - `POST /auth/password/change`: the signed in user themselves, with their Bearer token
-- Provisioning (`POST /users`), listing (`GET /users`) and deactivation (`PATCH /users/:id`): a principal inside the client holding `users:write` (or `users:read` for listing)
+- Provisioning (`POST /users`), listing (`GET /users`) and deactivation (`PATCH /users/:id`): a principal inside the client holding `users:write` (or `users:read` for listing). Passing `roleIds` to `POST /users` also requires `roles:write`
 
 ## The emailed token rules
 
