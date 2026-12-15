@@ -36,6 +36,7 @@ describe("audit write path", () => {
     await seedDefaultRole(client.id, [
       { resource: "roles", action: "write" },
       { resource: "api-keys", action: "write" },
+      { resource: "users", action: "read" },
       { resource: "users", action: "write" },
     ]);
     admin = await registerTestUser(client, "audit-admin@example.com");

@@ -446,7 +446,7 @@ Verification outcomes are 200s. `valid: false` comes with `TOKEN_EXPIRED`, `TOKE
 
 ### API keys (requires auth)
 
-**POST /api-keys**: generate a new API key (requires `api-keys:write`)
+**POST /api-keys**: generate a new API key (requires `api-keys:write`; every requested scope, wildcards included, must be covered by the caller's own permissions or scopes)
 
 ```json
 // Request

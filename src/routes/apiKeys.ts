@@ -5,7 +5,7 @@ import { apiKeys } from "../db/schema";
 import { eq, and } from "drizzle-orm";
 import { authenticate, authenticatedClientId } from "../middleware/authenticate";
 import { apiLimiter } from "../middleware/rateLimit";
-import { requirePermission } from "../middleware/authorize";
+import { assertPermission, requirePermission } from "../middleware/authorize";
 import { generateApiKey } from "../services/apiKey";
 import { audit, auditActor } from "../services/audit";
 import { AppError } from "../utils/errors";
@@ -16,7 +16,7 @@ router.use(authenticate, apiLimiter);
 
 const createKeySchema = z.object({
   name: z.string().min(1).max(255),
-  scopes: z.array(z.string()).default([]),
+  scopes: z.array(z.string().min(1)).default([]),
   expiresInDays: z.number().int().min(1).max(365).optional(),
 });
 
@@ -28,6 +28,12 @@ router.post(
   async (req: Request, res: Response) => {
     const body = createKeySchema.parse(req.body);
     const clientId = authenticatedClientId(req);
+
+    // Every scope requested on a plain API key must be covered by the
+    // caller's own permissions/scopes so api-keys:write cannot escalate.
+    for (const scope of body.scopes) {
+      assertPermission(req, scope);
+    }
 
     const { key, prefix, hash } = generateApiKey();
 

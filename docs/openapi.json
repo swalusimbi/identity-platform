@@ -876,7 +876,7 @@
         "tags": ["API keys"],
         "operationId": "apiKeysCreate",
         "summary": "Create an API key",
-        "description": "Creates a scoped client credential. The complete key is returned once and cannot be retrieved later.",
+        "description": "Creates a scoped client credential. Requires api-keys:write and every requested scope (wildcards included) must be covered by the caller's own permissions or scopes. The complete key is returned once and cannot be retrieved later.",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "requestBody": {
           "required": true,

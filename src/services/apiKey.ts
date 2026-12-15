@@ -39,9 +39,10 @@ export function hasScope(
     if (scope === "*") return true; // Superkey
     if (scope === requiredScope) return true;
 
-    // Wildcard: "users:*" matches "users:read"
-    const [resource, action] = scope.split(":");
-    const [reqResource, _reqAction] = requiredScope.split(":");
-    return resource === reqResource && action === "*";
+    // Wildcard: "users:*" matches "users:read" (never matches global "*")
+    if (requiredScope === "*") return false;
+    const parts = scope.split(":");
+    const [reqResource] = requiredScope.split(":");
+    return parts.length === 2 && parts[1] === "*" && parts[0] === reqResource;
   });
 }
