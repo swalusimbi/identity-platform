@@ -225,10 +225,17 @@ export class OAuthProviderError extends Error {
   }
 }
 
+const PROVIDER_TIMEOUT_MS = 10_000;
+
 interface OAuthTokenResponse {
   access_token: string;
-  token_type: string;
+  token_type?: string;
   scope?: string;
+}
+
+interface RawOAuthTokenResponse extends Partial<OAuthTokenResponse> {
+  error?: string;
+  error_description?: string;
 }
 
 interface OAuthUserInfo {
@@ -238,16 +245,17 @@ interface OAuthUserInfo {
 }
 
 interface GoogleUserInfoResponse {
-  email: string;
+  email?: string;
+  verified_email?: boolean;
   name?: string;
-  id: string;
+  id?: string;
 }
 
 interface GitHubUserInfoResponse {
   email?: string | null;
   name?: string | null;
   login: string;
-  id: number;
+  id?: number;
 }
 
 interface GitHubEmailResponse {
@@ -271,17 +279,27 @@ export async function exchangeCodeForProviderToken(
     grant_type: "authorization_code",
   });
 
-  const res = await fetch(config.tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body: params.toString(),
-  });
+  let res: Response;
+  try {
+    res = await fetch(config.tokenUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+    });
+  } catch (err) {
+    console.error(`OAuth token exchange with ${provider} failed:`, err);
+    throw new OAuthProviderError(
+      `Token exchange with ${provider} failed`,
+      "exchange_failed"
+    );
+  }
 
   if (!res.ok) {
-    const body = await res.text();
+    const body = await res.text().catch(() => "");
     console.error(
       `OAuth token exchange with ${provider} failed: ${res.status} ${body}`
     );
@@ -291,7 +309,33 @@ export async function exchangeCodeForProviderToken(
     );
   }
 
-  return (await res.json()) as OAuthTokenResponse;
+  let data: RawOAuthTokenResponse;
+  try {
+    data = (await res.json()) as RawOAuthTokenResponse;
+  } catch (err) {
+    console.error(`OAuth token response parse for ${provider} failed:`, err);
+    throw new OAuthProviderError(
+      `Token exchange with ${provider} failed`,
+      "exchange_failed"
+    );
+  }
+
+  // GitHub returns HTTP 200 with { error, error_description } on bad codes
+  if (data.error || !data.access_token) {
+    console.error(
+      `OAuth token exchange with ${provider} returned error: ${data.error || "missing access_token"}`
+    );
+    throw new OAuthProviderError(
+      `Token exchange with ${provider} failed`,
+      "exchange_failed"
+    );
+  }
+
+  return {
+    access_token: data.access_token,
+    token_type: data.token_type,
+    scope: data.scope,
+  };
 }
 
 export async function fetchProviderUserInfo(
@@ -300,9 +344,19 @@ export async function fetchProviderUserInfo(
 ): Promise<OAuthUserInfo> {
   const config = getProviderConfig(provider);
 
-  const res = await fetch(config.userInfoUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  let res: Response;
+  try {
+    res = await fetch(config.userInfoUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+    });
+  } catch (err) {
+    console.error(`Fetching ${provider} user info failed:`, err);
+    throw new OAuthProviderError(
+      `Fetching the ${provider} profile failed`,
+      "profile_failed"
+    );
+  }
 
   if (!res.ok) {
     console.error(`Fetching ${provider} user info failed: ${res.status}`);
@@ -313,7 +367,31 @@ export async function fetchProviderUserInfo(
   }
 
   if (provider === "google") {
-    const data = (await res.json()) as GoogleUserInfoResponse;
+    let data: GoogleUserInfoResponse;
+    try {
+      data = (await res.json()) as GoogleUserInfoResponse;
+    } catch (err) {
+      console.error("Parsing Google user info failed:", err);
+      throw new OAuthProviderError(
+        "Fetching the google profile failed",
+        "profile_failed"
+      );
+    }
+
+    if (!data.id) {
+      console.error("Google user info missing id");
+      throw new OAuthProviderError(
+        "Fetching the google profile failed",
+        "profile_failed"
+      );
+    }
+
+    if (!data.email || data.verified_email !== true) {
+      throw new OAuthProviderError(
+        "Google account has no verified email",
+        "email_unverified"
+      );
+    }
 
     return {
       email: data.email,
@@ -323,20 +401,68 @@ export async function fetchProviderUserInfo(
   }
 
   if (provider === "github") {
-    const data = (await res.json()) as GitHubUserInfoResponse;
+    let data: GitHubUserInfoResponse;
+    try {
+      data = (await res.json()) as GitHubUserInfoResponse;
+    } catch (err) {
+      console.error("Parsing GitHub user info failed:", err);
+      throw new OAuthProviderError(
+        "Fetching the github profile failed",
+        "profile_failed"
+      );
+    }
+
+    if (data.id === undefined || data.id === null) {
+      console.error("GitHub user info missing id");
+      throw new OAuthProviderError(
+        "Fetching the github profile failed",
+        "profile_failed"
+      );
+    }
 
     // Only trust verified emails. The profile email and unverified entries
     // can be set to anyone's address, which would let an attacker link
     // their GitHub account to an existing user here.
-    let email: string | undefined;
-    const emailRes = await fetch("https://api.github.com/user/emails", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (emailRes.ok) {
-      const emails = (await emailRes.json()) as GitHubEmailResponse[];
-      const primary = emails.find((e) => e.primary && e.verified);
-      email = primary?.email || emails.find((e) => e.verified)?.email;
+    let emailRes: Response;
+    try {
+      emailRes = await fetch("https://api.github.com/user/emails", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+      });
+    } catch (err) {
+      console.error("Fetching GitHub emails failed:", err);
+      throw new OAuthProviderError(
+        "Fetching the github profile failed",
+        "profile_failed"
+      );
     }
+
+    if (!emailRes.ok) {
+      console.error(`Fetching github emails failed: ${emailRes.status}`);
+      throw new OAuthProviderError(
+        "Fetching the github profile failed",
+        "profile_failed"
+      );
+    }
+
+    let emails: GitHubEmailResponse[];
+    try {
+      emails = (await emailRes.json()) as GitHubEmailResponse[];
+    } catch (err) {
+      console.error("Parsing GitHub emails failed:", err);
+      throw new OAuthProviderError(
+        "Fetching the github profile failed",
+        "profile_failed"
+      );
+    }
+
+    const primary = Array.isArray(emails)
+      ? emails.find((e) => e.primary && e.verified)
+      : undefined;
+    const email =
+      primary?.email ||
+      (Array.isArray(emails) ? emails.find((e) => e.verified)?.email : undefined);
+
     if (!email) {
       throw new OAuthProviderError(
         "GitHub account has no verified email",

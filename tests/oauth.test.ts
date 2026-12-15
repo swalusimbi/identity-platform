@@ -112,6 +112,8 @@ describe("GET /auth/oauth/:provider (initiate)", () => {
     expect(url.searchParams.get("redirect_uri")).toBe(
       `${process.env.SERVICE_URL}/auth/oauth/google/callback`
     );
+    expect(url.searchParams.get("access_type")).toBeNull();
+    expect(url.searchParams.get("prompt")).toBeNull();
 
     const state = decryptState(url.searchParams.get("state")!);
     expect(state.clientId).toBe(client.clientId);
@@ -531,7 +533,12 @@ describe("OAuth callback transaction binding", () => {
       }
       if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
         return new Response(
-          JSON.stringify({ email: "callback-user@example.com", id: "google-1", name: "CB" }),
+          JSON.stringify({
+            email: "callback-user@example.com",
+            verified_email: true,
+            id: "google-1",
+            name: "CB",
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
@@ -636,18 +643,32 @@ describe("OAuth callback failure redirects", () => {
 
   const behavior = {
     exchangeStatus: 200,
+    exchangeBody: null as unknown,
+    exchangeThrow: null as Error | null,
+    exchangeRaw: null as string | null,
     profileStatus: 200,
+    profileThrow: null as Error | null,
+    profileRaw: null as string | null,
     googleId: "google-1",
-    email: "cb-fail@example.com",
+    googleEmailVerified: true as boolean | undefined,
+    email: "cb-fail@example.com" as string | undefined,
     githubEmailVerified: true,
+    sawSignals: [] as Array<AbortSignal | null | undefined>,
   };
 
   beforeEach(() => {
     behavior.exchangeStatus = 200;
+    behavior.exchangeBody = null;
+    behavior.exchangeThrow = null;
+    behavior.exchangeRaw = null;
     behavior.profileStatus = 200;
+    behavior.profileThrow = null;
+    behavior.profileRaw = null;
     behavior.googleId = "google-1";
+    behavior.googleEmailVerified = true;
     behavior.email = "cb-fail@example.com";
     behavior.githubEmailVerified = true;
+    behavior.sawSignals = [];
   });
 
   beforeAll(async () => {
@@ -667,8 +688,9 @@ describe("OAuth callback failure redirects", () => {
       clientSecret: res.body.clientSecret,
     };
 
-    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      behavior.sawSignals.push(init?.signal);
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), {
           status,
@@ -679,14 +701,30 @@ describe("OAuth callback failure redirects", () => {
         url.startsWith("https://oauth2.googleapis.com/token") ||
         url.startsWith("https://github.com/login/oauth/access_token")
       ) {
+        if (behavior.exchangeThrow) throw behavior.exchangeThrow;
+        if (behavior.exchangeRaw !== null) {
+          return new Response(behavior.exchangeRaw, { status: 200 });
+        }
         if (behavior.exchangeStatus !== 200) {
           return json({ error: "upstream detail that must never leak" }, behavior.exchangeStatus);
+        }
+        if (behavior.exchangeBody !== null) {
+          return json(behavior.exchangeBody, 200);
         }
         return json({ access_token: "provider-token", token_type: "Bearer" });
       }
       if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
+        if (behavior.profileThrow) throw behavior.profileThrow;
+        if (behavior.profileRaw !== null) {
+          return new Response(behavior.profileRaw, { status: 200 });
+        }
         if (behavior.profileStatus !== 200) return json({}, behavior.profileStatus);
-        return json({ email: behavior.email, id: behavior.googleId, name: "CB" });
+        return json({
+          email: behavior.email,
+          verified_email: behavior.googleEmailVerified,
+          id: behavior.googleId,
+          name: "CB",
+        });
       }
       if (url.startsWith("https://api.github.com/user/emails")) {
         return json([
@@ -694,6 +732,7 @@ describe("OAuth callback failure redirects", () => {
         ]);
       }
       if (url.startsWith("https://api.github.com/user")) {
+        if (behavior.profileThrow) throw behavior.profileThrow;
         return json({ id: 7788, login: "cbfail", name: null, email: null });
       }
       throw new Error(`Unexpected fetch in test: ${url}`);
@@ -751,6 +790,68 @@ describe("OAuth callback failure redirects", () => {
     const back = new URL(res.headers.location);
     expect(back.searchParams.get("error")).toBe("email_unverified");
     expect(back.searchParams.get("state")).toBe("cs-unverified");
+  });
+
+  it("redirects a Google account with unverified or missing email", async () => {
+    behavior.googleEmailVerified = false;
+    const state1 = await initiate("google", "cs-google-unverified");
+    const res1 = await callback("google", state1);
+    expect(res1.status).toBe(302);
+    const back1 = new URL(res1.headers.location);
+    expect(back1.searchParams.get("error")).toBe("email_unverified");
+    expect(back1.searchParams.get("state")).toBe("cs-google-unverified");
+
+    behavior.googleEmailVerified = true;
+    behavior.email = "";
+    const state2 = await initiate("google");
+    const res2 = await callback("google", state2);
+    expect(res2.status).toBe(302);
+    expect(new URL(res2.headers.location).searchParams.get("error")).toBe("email_unverified");
+  });
+
+  it("maps GitHub HTTP 200 token errors to exchange_failed", async () => {
+    behavior.exchangeBody = {
+      error: "bad_verification_code",
+      error_description: "The code passed is incorrect or expired.",
+    };
+    const callsBefore = fetchSpy.mock.calls.length;
+    const state = await initiate("github", "cs-gh-200-err");
+
+    const res = await callback("github", state);
+    expect(res.status).toBe(302);
+    const back = new URL(res.headers.location);
+    expect(back.searchParams.get("error")).toBe("exchange_failed");
+    expect(back.searchParams.get("state")).toBe("cs-gh-200-err");
+    // Only the token endpoint was called; /user was never reached
+    expect(fetchSpy.mock.calls.length - callsBefore).toBe(1);
+    expect(behavior.sawSignals[0]).toBeInstanceOf(AbortSignal);
+  });
+
+  it("redirects cleanly on provider network, timeout and parse failures", async () => {
+    behavior.exchangeThrow = new TypeError("fetch failed");
+    const exNet = await callback("google", await initiate("google", "cs-net"));
+    expect(exNet.status).toBe(302);
+    expect(new URL(exNet.headers.location).searchParams.get("error")).toBe("exchange_failed");
+    expect(new URL(exNet.headers.location).searchParams.get("state")).toBe("cs-net");
+
+    behavior.exchangeThrow = null;
+    behavior.exchangeRaw = "<html>bad gateway</html>";
+    const exParse = await callback("google", await initiate("google"));
+    expect(exParse.status).toBe(302);
+    expect(new URL(exParse.headers.location).searchParams.get("error")).toBe("exchange_failed");
+
+    behavior.exchangeRaw = null;
+    behavior.profileThrow = new DOMException("The operation timed out", "TimeoutError");
+    const profNet = await callback("google", await initiate("google"));
+    expect(profNet.status).toBe(302);
+    expect(new URL(profNet.headers.location).searchParams.get("error")).toBe("profile_failed");
+
+    behavior.profileThrow = null;
+    behavior.profileRaw = "not-json";
+    const profParse = await callback("google", await initiate("google"));
+    expect(profParse.status).toBe(302);
+    expect(new URL(profParse.headers.location).searchParams.get("error")).toBe("profile_failed");
+    expect(behavior.sawSignals.every((s) => s instanceof AbortSignal)).toBe(true);
   });
 
   it("redirects an email already linked to another provider identity", async () => {
@@ -827,6 +928,7 @@ describe("OAuth registration policy and account linking security", () => {
       if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
         return json({
           email: providerProfile.email,
+          verified_email: true,
           id: providerProfile.googleId,
           name: "OAuth User",
         });

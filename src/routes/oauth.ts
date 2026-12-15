@@ -118,7 +118,6 @@ router.get("/:provider", async (req: Request, res: Response) => {
     response_type: "code",
     scope: config.scopes.join(" "),
     state,
-    ...(provider === "google" && { access_type: "offline", prompt: "consent" }),
   });
 
   res.redirect(`${config.authUrl}?${params.toString()}`);
