@@ -32,6 +32,7 @@ Rows are never updated or deleted inside the retention window. There is no updat
 |---|---|---|
 | `user.registered` | the new user | Self service registration, `details.method` is `password` or the OAuth provider |
 | `user.login` | user | `details.method` likewise |
+| `oauth.linked` | user | An OAuth provider was linked to an existing password account, `details.provider` and `details.passwordCleared` (true when an unverified password was cleared and sessions revoked) |
 | `user.login_failed` | anonymous | Wrong password or unknown email, `details.email` carries the attempted address |
 | `user.logout` | user | |
 | `session.replay_detected` | user | A revoked refresh token was presented, all sessions revoked. The security event of the token design |

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
-import { users, clients } from "../db/schema";
+import { users, clients, refreshTokens } from "../db/schema";
 import { eq, and } from "drizzle-orm";
 import {
   getProviderConfig,
@@ -248,16 +248,45 @@ router.get("/:provider/callback", async (req: Request, res: Response) => {
       details: { method: provider },
     });
   } else if (!user.oauthProvider) {
-    // Existing email/password user — link OAuth provider
-    await db
-      .update(users)
-      .set({
-        oauthProvider: provider,
-        oauthProviderId: userInfo.providerId,
-        emailVerified: true,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, user.id));
+    // Existing email/password or provisioned user — link OAuth provider.
+    // If the email was never verified, clear any pre-registered password
+    // and revoke existing sessions so someone who squatted on the address
+    // before the mailbox owner signed in via OAuth cannot keep access.
+    const clearUnverifiedCredentials = !user.emailVerified;
+    const passwordCleared = clearUnverifiedCredentials && Boolean(user.passwordHash);
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          oauthProvider: provider,
+          oauthProviderId: userInfo.providerId,
+          emailVerified: true,
+          ...(clearUnverifiedCredentials ? { passwordHash: null } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, user.id));
+
+      if (clearUnverifiedCredentials) {
+        await tx
+          .update(refreshTokens)
+          .set({ revoked: true, revokedReason: "security" })
+          .where(
+            and(
+              eq(refreshTokens.userId, user.id),
+              eq(refreshTokens.revoked, false)
+            )
+          );
+      }
+    });
+
+    await audit(req, {
+      clientId: client.id,
+      action: "oauth.linked",
+      actorType: "user",
+      actorId: user.id,
+      details: { provider, passwordCleared },
+    });
   } else if (
     user.oauthProvider !== provider ||
     user.oauthProviderId !== userInfo.providerId

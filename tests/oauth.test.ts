@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "crypto";
 import { eq, and } from "drizzle-orm";
 import app from "../src/app";
 import { db } from "../src/db";
-import { users } from "../src/db/schema";
+import { auditLogs, users } from "../src/db/schema";
 import { env } from "../src/utils/env";
 import {
   encryptState,
@@ -19,6 +19,7 @@ import {
   refreshOperationId,
   registerTestUser,
   seedDefaultRole,
+  uniqueIp,
   TestClient,
   TestUser,
 } from "./helpers";
@@ -780,6 +781,7 @@ describe("OAuth callback failure redirects", () => {
 });
 
 describe("OAuth registration policy and account linking security", () => {
+  let openClient: TestClient;
   let closedClient: TestClient;
   let closedAdmin: TestUser;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
@@ -790,6 +792,10 @@ describe("OAuth registration policy and account linking security", () => {
   };
 
   beforeAll(async () => {
+    openClient = await createTestClient("oauth-linking-open-app", {
+      redirectUris: [REDIRECT_URI],
+    });
+
     // Provision a client, seed a provisioning admin, then close self-registration
     closedClient = await createTestClient("oauth-linking-closed-app", {
       redirectUris: [REDIRECT_URI],
@@ -909,5 +915,141 @@ describe("OAuth registration policy and account linking security", () => {
     });
     expect(tokenRes.status).toBe(200);
     expect(tokenRes.body.user.id).toBe(provisioned.body.id);
+  });
+
+  it("clears unverified password and revokes sessions when linking OAuth", async () => {
+    // Attacker pre-registers the victim's email before the victim ever signs in
+    const attacker = await registerTestUser(
+      openClient,
+      "pre-takeover@example.com",
+      "attacker-password-1"
+    );
+
+    // Victim signs in with Google (verified email)
+    const cb = await runGoogleOAuth(
+      openClient,
+      "pre-takeover@example.com",
+      "google-victim-1"
+    );
+    expect(cb.status).toBe(302);
+    const code = new URL(cb.headers.location).searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    // Victim completes the OAuth exchange
+    const exchange = await request(app).post("/auth/oauth/token").send({
+      code,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      redirectUri: REDIRECT_URI,
+    });
+    expect(exchange.status).toBe(200);
+    expect(exchange.body.user.id).toBe(attacker.id);
+
+    // Unverified password is gone and the account is now linked and verified
+    const [row] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, attacker.id));
+    expect(row.passwordHash).toBeNull();
+    expect(row.emailVerified).toBe(true);
+    expect(row.oauthProvider).toBe("google");
+    expect(row.oauthProviderId).toBe("google-victim-1");
+
+    // Attacker's password login fails
+    const pwLogin = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: attacker.email,
+        password: attacker.password,
+        clientId: openClient.clientId,
+        clientSecret: openClient.clientSecret,
+      });
+    expect(pwLogin.status).toBe(401);
+    expect(pwLogin.body.code).toBe("INVALID_CREDENTIALS");
+
+    // Attacker's pre-existing refresh token is revoked
+    const refresh = await request(app).post("/auth/refresh").send({
+      refreshToken: attacker.refreshToken,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      operationId: refreshOperationId(),
+    });
+    expect(refresh.status).toBe(401);
+
+    // Audit trail records the link with passwordCleared: true
+    const linkedLogs = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, openClient.id),
+          eq(auditLogs.action, "oauth.linked"),
+          eq(auditLogs.actorId, attacker.id)
+        )
+      );
+    expect(linkedLogs).toHaveLength(1);
+    expect(linkedLogs[0].details).toEqual({
+      provider: "google",
+      passwordCleared: true,
+    });
+  });
+
+  it("preserves password and sessions when linking OAuth onto a verified account", async () => {
+    const existing = await registerTestUser(
+      openClient,
+      "verified-link@example.com",
+      "legit-password-1"
+    );
+    await db
+      .update(users)
+      .set({ emailVerified: true })
+      .where(eq(users.id, existing.id));
+
+    const cb = await runGoogleOAuth(
+      openClient,
+      "verified-link@example.com",
+      "google-verified-1"
+    );
+    expect(cb.status).toBe(302);
+    expect(new URL(cb.headers.location).searchParams.get("code")).toBeTruthy();
+
+    // Password login still works
+    const pwLogin = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: existing.email,
+        password: existing.password,
+        clientId: openClient.clientId,
+        clientSecret: openClient.clientSecret,
+      });
+    expect(pwLogin.status).toBe(200);
+
+    // Existing refresh token still works
+    const refresh = await request(app).post("/auth/refresh").send({
+      refreshToken: existing.refreshToken,
+      clientId: openClient.clientId,
+      clientSecret: openClient.clientSecret,
+      operationId: refreshOperationId(),
+    });
+    expect(refresh.status).toBe(200);
+
+    // Audit trail records the link with passwordCleared: false
+    const linkedLogs = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, openClient.id),
+          eq(auditLogs.action, "oauth.linked"),
+          eq(auditLogs.actorId, existing.id)
+        )
+      );
+    expect(linkedLogs).toHaveLength(1);
+    expect(linkedLogs[0].details).toEqual({
+      provider: "google",
+      passwordCleared: false,
+    });
   });
 });
