@@ -307,7 +307,7 @@ The public keys are cacheable. A typical app should cache them in-process and on
 
 **POST /auth/verify**
 
-Central verification endpoint.
+Central verification endpoint. For JWTs, this also checks live user and client active status and resolves current database permissions so sensitive operations can trade a round trip for immediate revocation.
 
 For Bearer JWTs, prefer local JWKS verification above. Keep this endpoint for:
 

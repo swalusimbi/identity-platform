@@ -426,7 +426,7 @@
         "tags": ["Verification"],
         "operationId": "authVerify",
         "summary": "Verify a JWT or API key remotely",
-        "description": "Checks credential validity, application audience and an optional required permission.",
+        "description": "Checks credential validity, application audience and an optional required permission. For JWTs, verifies live user and client active status and evaluates and returns current database permissions.",
         "requestBody": {
           "required": true,
           "content": {
