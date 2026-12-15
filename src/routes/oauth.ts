@@ -221,6 +221,11 @@ router.get("/:provider/callback", async (req: Request, res: Response) => {
   }
 
   if (!user) {
+    if (!client.allowUserRegistration) {
+      redirectBack({ error: "registration_disabled" });
+      return;
+    }
+
     // New user — create with OAuth provider info, no password
     [user] = await db
       .insert(users)

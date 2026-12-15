@@ -23,7 +23,7 @@ End users never call these endpoints directly, their application does it for the
 
 - **Credential failures are uniform.** Login answers `INVALID_CREDENTIALS` whether the email is unknown, the account is inactive or the password is wrong, and the platform hashes a dummy password when the user does not exist so the timing does not tell either
 - **Client failures are uniform.** Unknown, inactive and wrong secret all answer `INVALID_CLIENT`
-- **Registration respects the tenant's door policy.** A client created with `allowUserRegistration: false` answers `REGISTRATION_DISABLED` and its users exist only through provisioning (see [account-lifecycle.md](account-lifecycle.md))
+- **Registration respects the tenant's door policy.** A client created with `allowUserRegistration: false` answers `REGISTRATION_DISABLED` on password registration and redirects back with `error=registration_disabled` on OAuth callbacks for unknown emails; its users exist only through provisioning (see [account-lifecycle.md](account-lifecycle.md))
 - **A successful register, login or exchange returns the same shape.** `user` (id, email) plus `accessToken`, `refreshToken` and `expiresIn` in seconds
 - **Refresh is single use and client bound.** The old token is revoked in the same operation that issues the new pair, and a refresh token never crosses to another client. Replaying a used token revokes every session the user has
 - **OAuth codes are single use.** 60 seconds, consumed atomically, bound to the client, the redirect URI and the PKCE challenge they were issued with
@@ -37,7 +37,7 @@ End users never call these endpoints directly, their application does it for the
 - Registering an existing email answers `EMAIL_EXISTS` (409). Emails are compared case insensitively and stored lowercased
 - A user created through OAuth has no password until they set one through the reset flow, and logging in with a password against such an account fails as `INVALID_CREDENTIALS`, not as a distinguishable state
 - Signing in with OAuth for an email that already has a password account links the provider to that account. A second, different provider identity for the same email is refused
-- Expected OAuth failures land at the registered callback, not as dead end JSON in the user's browser. The redirect carries a stable `error` value: the provider's own code (for example `access_denied`), `exchange_failed`, `profile_failed`, `email_unverified`, `account_mismatch` or `account_inactive`, plus the echoed consumer `state`. Raw upstream responses never travel to the application
+- Expected OAuth failures land at the registered callback, not as dead end JSON in the user's browser. The redirect carries a stable `error` value: the provider's own code (for example `access_denied`), `exchange_failed`, `profile_failed`, `email_unverified`, `registration_disabled`, `account_mismatch` or `account_inactive`, plus the echoed consumer `state`. Raw upstream responses never travel to the application
 
 ## When this can change
 

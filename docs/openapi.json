@@ -379,6 +379,7 @@
         "tags": ["OAuth"],
         "operationId": "oauthCallback",
         "summary": "Handle provider callback",
+        "description": "Exchanges the provider code and redirects to the registered redirect_uri with either a one-time code or an error query parameter (provider error, exchange_failed, profile_failed, email_unverified, registration_disabled, account_mismatch or account_inactive).",
         "parameters": [
           { "$ref": "#/components/parameters/OAuthProvider" },
           { "name": "code", "in": "query", "required": false, "schema": { "type": "string" } },

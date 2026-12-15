@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import request from "supertest";
 import { createHash, randomBytes } from "crypto";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import app from "../src/app";
 import { db } from "../src/db";
 import { users } from "../src/db/schema";
@@ -18,6 +18,7 @@ import {
   createTestClient,
   refreshOperationId,
   registerTestUser,
+  seedDefaultRole,
   TestClient,
   TestUser,
 } from "./helpers";
@@ -775,5 +776,138 @@ describe("OAuth callback failure redirects", () => {
     const res = await callback("google", await initiate("google"));
     expect(res.status).toBe(302);
     expect(new URL(res.headers.location).searchParams.get("error")).toBe("account_inactive");
+  });
+});
+
+describe("OAuth registration policy and account linking security", () => {
+  let closedClient: TestClient;
+  let closedAdmin: TestUser;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  const providerProfile = {
+    email: "placeholder@example.com",
+    googleId: "google-sec-1",
+  };
+
+  beforeAll(async () => {
+    // Provision a client, seed a provisioning admin, then close self-registration
+    closedClient = await createTestClient("oauth-linking-closed-app", {
+      redirectUris: [REDIRECT_URI],
+    });
+    await seedDefaultRole(closedClient.id, [
+      { resource: "users", action: "write" },
+    ]);
+    closedAdmin = await registerTestUser(
+      closedClient,
+      "closed-admin@example.com"
+    );
+    const closeRes = await request(app)
+      .patch(`/clients/${closedClient.id}`)
+      .set("X-Admin-Key", ADMIN_KEY)
+      .send({ allowUserRegistration: false });
+    expect(closeRes.status).toBe(200);
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.startsWith("https://oauth2.googleapis.com/token")) {
+        return json({ access_token: "provider-token", token_type: "Bearer" });
+      }
+      if (url.startsWith("https://www.googleapis.com/oauth2/v2/userinfo")) {
+        return json({
+          email: providerProfile.email,
+          id: providerProfile.googleId,
+          name: "OAuth User",
+        });
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    });
+  });
+
+  afterAll(() => {
+    fetchSpy.mockRestore();
+  });
+
+  async function runGoogleOAuth(
+    targetClient: TestClient,
+    email: string,
+    googleId: string,
+    consumerState?: string
+  ) {
+    providerProfile.email = email;
+    providerProfile.googleId = googleId;
+
+    const init = await request(app).get("/auth/oauth/google").query({
+      client_id: targetClient.clientId,
+      redirect_uri: REDIRECT_URI,
+      ...(consumerState && { state: consumerState }),
+    });
+    expect(init.status).toBe(302);
+    const platformState = new URL(init.headers.location).searchParams.get("state")!;
+
+    return request(app)
+      .get("/auth/oauth/google/callback")
+      .query({ code: "provider-code", state: platformState });
+  }
+
+  it("refuses unprovisioned OAuth sign-in when allowUserRegistration is false", async () => {
+    const cb = await runGoogleOAuth(
+      closedClient,
+      "unprovisioned-oauth@example.com",
+      "google-unprov-1",
+      "cs-closed-1"
+    );
+
+    expect(cb.status).toBe(302);
+    const back = new URL(cb.headers.location);
+    expect(back.origin + back.pathname).toBe(REDIRECT_URI);
+    expect(back.searchParams.get("error")).toBe("registration_disabled");
+    expect(back.searchParams.get("state")).toBe("cs-closed-1");
+    expect(back.searchParams.get("code")).toBeNull();
+
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          eq(users.clientId, closedClient.id),
+          eq(users.email, "unprovisioned-oauth@example.com")
+        )
+      );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("allows pre-provisioned users to sign in via OAuth when allowUserRegistration is false", async () => {
+    const provisioned = await request(app)
+      .post("/users")
+      .set("Authorization", `Bearer ${closedAdmin.accessToken}`)
+      .send({ email: "provisioned-oauth@example.com", sendInvite: false });
+    expect(provisioned.status).toBe(201);
+
+    const cb = await runGoogleOAuth(
+      closedClient,
+      "provisioned-oauth@example.com",
+      "google-prov-1"
+    );
+
+    expect(cb.status).toBe(302);
+    const back = new URL(cb.headers.location);
+    const code = back.searchParams.get("code");
+    expect(code).toBeTruthy();
+    expect(back.searchParams.get("error")).toBeNull();
+
+    const tokenRes = await request(app).post("/auth/oauth/token").send({
+      code,
+      clientId: closedClient.clientId,
+      clientSecret: closedClient.clientSecret,
+      redirectUri: REDIRECT_URI,
+    });
+    expect(tokenRes.status).toBe(200);
+    expect(tokenRes.body.user.id).toBe(provisioned.body.id);
   });
 });
