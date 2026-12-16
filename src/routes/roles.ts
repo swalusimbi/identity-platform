@@ -355,9 +355,16 @@ router.post(
     const { userId, roleId } = assignRoleSchema.parse(req.body);
     const clientId = authenticatedClientId(req);
 
+    const [role] = await db
+      .select()
+      .from(roles)
+      .where(and(eq(roles.id, roleId), eq(roles.clientId, clientId)))
+      .limit(1);
+
+    if (!role) throw AppError.notFound("Role not found", "ROLE_NOT_FOUND");
     await assertUserBelongsToClient(userId, clientId);
 
-    await db
+    const deleted = await db
       .delete(userRoles)
       .where(
         and(
@@ -365,16 +372,19 @@ router.post(
           eq(userRoles.roleId, roleId),
           eq(userRoles.clientId, clientId)
         )
-      );
+      )
+      .returning({ roleId: userRoles.roleId });
 
-    await audit(req, {
-      clientId,
-      action: "role.revoked",
-      ...auditActor(req),
-      targetType: "user",
-      targetId: userId,
-      details: { roleId },
-    });
+    if (deleted.length > 0) {
+      await audit(req, {
+        clientId,
+        action: "role.revoked",
+        ...auditActor(req),
+        targetType: "user",
+        targetId: userId,
+        details: { roleId, roleName: role.name },
+      });
+    }
 
     res.json({ message: "Role revoked", userId, roleId });
   }

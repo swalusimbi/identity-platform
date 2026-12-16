@@ -824,6 +824,7 @@
         "tags": ["Users"],
         "operationId": "usersUpdateStatus",
         "summary": "Deactivate or reactivate a user",
+        "description": "Requires users:write. A signed-in user cannot deactivate their own account (400 SELF_DEACTIVATION_FORBIDDEN).",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [{ "$ref": "#/components/parameters/UuidId" }],
         "requestBody": {

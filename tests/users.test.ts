@@ -185,6 +185,28 @@ describe("user management API", () => {
     expect(back.status).toBe(200);
   });
 
+  it("blocks an authenticated user from deactivating themselves", async () => {
+    const res = await request(app)
+      .patch(`/users/${admin.id}`)
+      .set(auth(admin.accessToken))
+      .send({ isActive: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("SELF_DEACTIVATION_FORBIDDEN");
+
+    // Admin can still log in
+    const login = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: admin.email,
+        password: admin.password,
+        clientId: client.clientId,
+        clientSecret: client.clientSecret,
+      });
+    expect(login.status).toBe(200);
+  });
+
   it("provisions through an API key, the server-to-server pattern", async () => {
     const keyRes = await request(app)
       .post("/api-keys")

@@ -561,7 +561,7 @@ The invite email carries a set-password link (the registered `passwordResetUrl`,
 
 **GET /users**: list the client's users (requires `users:read`)
 
-**PATCH /users/:id**: deactivate or reactivate (requires `users:write`)
+**PATCH /users/:id**: deactivate or reactivate (requires `users:write`; a signed-in user cannot deactivate their own account)
 
 ```json
 { "isActive": false }
@@ -765,6 +765,7 @@ The SDK surfaces every non-OK response as `AuthApiError` carrying `status`, `cod
 | 400 | `PASSWORD_NOT_SET` | The account has no password yet, use the reset flow |
 | 400 | `RESET_URL_NOT_CONFIGURED` / `VERIFY_URL_NOT_CONFIGURED` | The application has no reset or verification link URL registered |
 | 400 | `UNKNOWN_ROLE` / `UNKNOWN_PERMISSION` | A referenced role or permission does not exist in this application |
+| 400 | `SELF_DEACTIVATION_FORBIDDEN` | An authenticated user tried to deactivate their own account |
 | 400 | `SERVICE_ACCOUNT_INACTIVE` | The service account is deactivated |
 | 400 | `UNSUPPORTED_PROVIDER` / `PROVIDER_DISABLED` | The OAuth provider is unknown or not configured |
 | 400 | `REDIRECT_URI_NOT_REGISTERED` | The redirect URI is not registered for this application |

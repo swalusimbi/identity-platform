@@ -218,6 +218,55 @@ describe("roles and permissions", () => {
 
     expect(res.status).toBe(404);
   });
+
+  it("rejects revoking a foreign or unknown role and skips audit on no-op revokes", async () => {
+    const other = await createTestClient("roles-foreign-revoke-role-app");
+    await seedDefaultRole(other.id, [{ resource: "roles", action: "write" }], "foreign-r");
+    const otherAdmin = await registerTestUser(other, "foreign-r-admin@example.com");
+    const foreignRole = await request(app)
+      .post("/roles")
+      .set(auth(otherAdmin.accessToken))
+      .send({ name: "other-tenant-role" });
+    expect(foreignRole.status).toBe(201);
+
+    const member = await registerTestUser(client, "revoke-audit-member@example.com");
+
+    // Foreign roleId must return 404 ROLE_NOT_FOUND
+    const foreignAttempt = await request(app)
+      .post("/roles/revoke")
+      .set(auth(admin.accessToken))
+      .send({ userId: member.id, roleId: foreignRole.body.id });
+    expect(foreignAttempt.status).toBe(404);
+    expect(foreignAttempt.body.code).toBe("ROLE_NOT_FOUND");
+
+    // Valid unassigned role returns 200 idempotently without writing a bogus audit row
+    const unassignedRole = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({ name: "never-assigned-role" });
+    expect(unassignedRole.status).toBe(201);
+
+    const noopRevoke = await request(app)
+      .post("/roles/revoke")
+      .set(auth(admin.accessToken))
+      .send({ userId: member.id, roleId: unassignedRole.body.id });
+    expect(noopRevoke.status).toBe(200);
+
+    const { db } = await import("../src/db");
+    const { auditLogs } = await import("../src/db/schema");
+    const { and, eq } = await import("drizzle-orm");
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, client.id),
+          eq(auditLogs.action, "role.revoked"),
+          eq(auditLogs.targetId, member.id)
+        )
+      );
+    expect(rows).toHaveLength(0);
+  });
 });
 
 describe("wildcard permissions on user tokens", () => {

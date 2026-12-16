@@ -253,8 +253,9 @@ router.delete(
       serviceAccountId,
       clientId
     );
+    const role = await assertRoleBelongsToClient(roleId, clientId);
 
-    await db
+    const deleted = await db
       .delete(serviceAccountRoles)
       .where(
         and(
@@ -262,16 +263,19 @@ router.delete(
           eq(serviceAccountRoles.roleId, roleId),
           eq(serviceAccountRoles.clientId, clientId)
         )
-      );
+      )
+      .returning({ roleId: serviceAccountRoles.roleId });
 
-    await audit(req, {
-      clientId,
-      action: "service_account.role_revoked",
-      ...auditActor(req),
-      targetType: "service_account",
-      targetId: account.id,
-      details: { roleId },
-    });
+    if (deleted.length > 0) {
+      await audit(req, {
+        clientId,
+        action: "service_account.role_revoked",
+        ...auditActor(req),
+        targetType: "service_account",
+        targetId: account.id,
+        details: { roleId, roleName: role.name },
+      });
+    }
 
     res.json({ message: "Role revoked", serviceAccountId, roleId });
   }

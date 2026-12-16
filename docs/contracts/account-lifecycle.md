@@ -29,7 +29,7 @@ One mechanism backs resets, verification and invites. Its guarantees:
 - **Password change requires the current password even with a valid token** and also revokes all sessions. A stolen access token alone cannot quietly take over the account by rotating its password
 - **OAuth only accounts fail closed on password paths.** An account created through Google or GitHub has no password. Password login against it is `INVALID_CREDENTIALS` and password change directs to the reset flow (`PASSWORD_NOT_SET`), which is also the supported way to add a password to such an account
 - **Provisioned users start passwordless.** `POST /users` creates the account and, unless `sendInvite: false` (for accounts that will only ever use OAuth), emails a 24 hour set password link. Until the link is used nobody can log in as that user
-- **Deactivation is the offboarding switch.** `PATCH /users/:id` with `isActive: false` blocks login, refresh and every token flow immediately and revokes all refresh tokens. Reactivation is the same call with `true`, the account's data, roles and password survive deactivation untouched
+- **Deactivation is the offboarding switch.** `PATCH /users/:id` with `isActive: false` blocks login, refresh and every token flow immediately and revokes all refresh tokens. A signed in user cannot deactivate their own account (`400 SELF_DEACTIVATION_FORBIDDEN`). Reactivation is the same call with `true`, the account's data, roles and password survive deactivation untouched
 
 ## What consumers may assume
 

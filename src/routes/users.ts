@@ -174,6 +174,13 @@ router.patch(
     const body = updateUserSchema.parse(req.body);
     const clientId = authenticatedClientId(req);
 
+    if (!body.isActive && req.user?.sub === userId) {
+      throw AppError.badRequest(
+        "You cannot deactivate your own account",
+        "SELF_DEACTIVATION_FORBIDDEN"
+      );
+    }
+
     const [updated] = await db
       .update(users)
       .set({ isActive: body.isActive, updatedAt: new Date() })
