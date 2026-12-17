@@ -231,4 +231,23 @@ describe("API keys", () => {
     expect(hasScope(["meters:*"], "*")).toBe(false);
     expect(hasScope(["*"], "*")).toBe(true);
   });
+
+  it("normalizes Authorization scheme case and whitespace", async () => {
+    const keyRes = await request(app)
+      .post("/api-keys")
+      .set("Authorization", `  bearer   ${admin.accessToken}  `)
+      .send({ name: "normalized-header-key", scopes: ["roles:read"] });
+    expect(keyRes.status).toBe(201);
+
+    const apiKeyOk = await request(app)
+      .get("/roles")
+      .set("Authorization", `  apikey   ${keyRes.body.key}  `);
+    expect(apiKeyOk.status).toBe(200);
+
+    const extraToken = await request(app)
+      .get("/roles")
+      .set("Authorization", `Bearer ${admin.accessToken} extra`);
+    expect(extraToken.status).toBe(401);
+    expect(extraToken.body.code).toBe("INVALID_AUTHORIZATION");
+  });
 });

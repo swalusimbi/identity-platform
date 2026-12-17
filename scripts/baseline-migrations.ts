@@ -14,7 +14,7 @@ import {
   baselineJournal,
   journalExists,
   databaseIsPopulated,
-  assertJournalMatchesSchemaPrefix,
+  assertJournalIntegrity,
 } from "../src/db/adoption";
 
 async function main() {
@@ -27,7 +27,7 @@ async function main() {
 
   try {
     if (await journalExists(sql)) {
-      await assertJournalMatchesSchemaPrefix(sql);
+      await assertJournalIntegrity(sql);
       console.log(
         "A complete migrations journal already exists, nothing to baseline."
       );

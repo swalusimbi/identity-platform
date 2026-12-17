@@ -29,33 +29,61 @@ const adminConsoleDir = path.resolve(process.cwd(), "public/admin");
 
 /**
  * Parse CORS_ORIGINS into the shape the cors package expects.
- * "*.example.com" becomes a subdomain regex, anything else is exact.
+ * "*.example.com" becomes an anchored subdomain regex (HTTPS only in
+ * production, HTTP/HTTPS with optional port outside production);
+ * anything else is matched as an exact origin. Empty entries are ignored.
  */
-function corsOrigins(value: string): (string | RegExp)[] {
-  return value.split(",").map((entry) => {
-    const origin = entry.trim();
+export function corsOrigins(
+  value: string,
+  isProduction: boolean = env.NODE_ENV === "production"
+): (string | RegExp)[] {
+  const results: (string | RegExp)[] = [];
+
+  for (const raw of value.split(",")) {
+    const origin = raw.trim();
+    if (!origin) continue;
+
     if (origin.startsWith("*.")) {
-      const domain = origin.slice(2).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`\\.${domain}$`);
+      const host = origin.slice(2).toLowerCase();
+      if (!host) continue;
+      const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      results.push(
+        isProduction
+          ? new RegExp(`^https:\\/\\/([a-z0-9-]+\\.)+${escaped}$`)
+          : new RegExp(`^https?:\\/\\/([a-z0-9-]+\\.)+${escaped}(:\\d+)?$`)
+      );
+      continue;
     }
-    return origin;
-  });
+
+    results.push(origin);
+  }
+
+  return results;
 }
 
 // Any port on the local machine, for frontends under development
 const localOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-const configuredOrigins = env.CORS_ORIGINS ? corsOrigins(env.CORS_ORIGINS) : [];
+export function resolveAllowedOrigins(
+  corsOriginsValue: string | undefined,
+  nodeEnv: string
+): (string | RegExp)[] | false {
+  const isProduction = nodeEnv === "production";
+  const configured = corsOriginsValue
+    ? corsOrigins(corsOriginsValue, isProduction)
+    : [];
+
+  if (!isProduction) {
+    return [localOrigin, ...configured];
+  }
+
+  return configured.length > 0 ? configured : false;
+}
 
 // Outside production local origins are allowed on top of the configured
 // ones. In production only the configured origins are, or none when
 // CORS_ORIGINS is unset.
-const allowedOrigins =
-  env.NODE_ENV !== "production"
-    ? [localOrigin, ...configuredOrigins]
-    : configuredOrigins.length > 0
-      ? configuredOrigins
-      : false;
+const allowedOrigins = resolveAllowedOrigins(env.CORS_ORIGINS, env.NODE_ENV);
 
 app.use(helmet());
 app.use(cors({ origin: allowedOrigins, credentials: true }));

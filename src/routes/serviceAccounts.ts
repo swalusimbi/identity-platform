@@ -121,27 +121,33 @@ router.post(
 
     await assertRolesBelongToClient(roleIds, clientId);
 
-    const [account] = await db
-      .insert(serviceAccounts)
-      .values({
-        clientId,
-        name: body.name,
-        description: body.description,
-      })
-      .onConflictDoNothing()
-      .returning();
-
-    if (!account) throw AppError.conflict("Service account already exists", "SERVICE_ACCOUNT_EXISTS");
-
-    if (roleIds.length > 0) {
-      await db.insert(serviceAccountRoles).values(
-        roleIds.map((roleId) => ({
-          serviceAccountId: account.id,
-          roleId,
+    const account = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(serviceAccounts)
+        .values({
           clientId,
-        }))
-      );
-    }
+          name: body.name,
+          description: body.description,
+        })
+        .onConflictDoNothing()
+        .returning();
+
+      if (!created) {
+        throw AppError.conflict("Service account already exists", "SERVICE_ACCOUNT_EXISTS");
+      }
+
+      if (roleIds.length > 0) {
+        await tx.insert(serviceAccountRoles).values(
+          roleIds.map((roleId) => ({
+            serviceAccountId: created.id,
+            roleId,
+            clientId,
+          }))
+        );
+      }
+
+      return created;
+    });
 
     await audit(req, {
       clientId,
@@ -253,8 +259,9 @@ router.delete(
       serviceAccountId,
       clientId
     );
+    const role = await assertRoleBelongsToClient(roleId, clientId);
 
-    await db
+    const deleted = await db
       .delete(serviceAccountRoles)
       .where(
         and(
@@ -262,16 +269,19 @@ router.delete(
           eq(serviceAccountRoles.roleId, roleId),
           eq(serviceAccountRoles.clientId, clientId)
         )
-      );
+      )
+      .returning({ roleId: serviceAccountRoles.roleId });
 
-    await audit(req, {
-      clientId,
-      action: "service_account.role_revoked",
-      ...auditActor(req),
-      targetType: "service_account",
-      targetId: account.id,
-      details: { roleId },
-    });
+    if (deleted.length > 0) {
+      await audit(req, {
+        clientId,
+        action: "service_account.role_revoked",
+        ...auditActor(req),
+        targetType: "service_account",
+        targetId: account.id,
+        details: { roleId, roleName: role.name },
+      });
+    }
 
     res.json({ message: "Role revoked", serviceAccountId, roleId });
   }

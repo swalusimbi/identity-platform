@@ -8,6 +8,7 @@ import { verifyClientCredentials } from "../services/session";
 import {
   createAccountToken,
   consumeAccountToken,
+  invalidateAccountTokens,
   resolveAccountToken,
   AccountTokenPurpose,
 } from "../services/accountToken";
@@ -181,6 +182,7 @@ router.post("/password/reset", strictLimiter, async (req: Request, res: Response
 
   // A reset usually means the old credentials can't be trusted
   await revokeAllRefreshTokens(user.id);
+  await invalidateAccountTokens(user.id, "password_reset");
 
   await audit(req, {
     clientId: client.id,
@@ -289,8 +291,9 @@ router.post("/password/change", authenticate, apiLimiter, async (req: Request, r
     .set({ passwordHash, updatedAt: new Date() })
     .where(eq(users.id, user.id));
 
-  // Sign out every session, the caller logs in again with the new password
+  // Sign out every session and burn any pending reset or invite links
   await revokeAllRefreshTokens(user.id);
+  await invalidateAccountTokens(user.id, "password_reset");
 
   await audit(req, {
     clientId: user.clientId,

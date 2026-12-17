@@ -824,6 +824,7 @@
         "tags": ["Users"],
         "operationId": "usersUpdateStatus",
         "summary": "Deactivate or reactivate a user",
+        "description": "Requires users:write. A signed-in user cannot deactivate their own account (400 SELF_DEACTIVATION_FORBIDDEN).",
         "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
         "parameters": [{ "$ref": "#/components/parameters/UuidId" }],
         "requestBody": {
@@ -1115,6 +1116,7 @@
           { "name": "from", "in": "query", "schema": { "type": "string", "format": "date-time" } },
           { "name": "to", "in": "query", "schema": { "type": "string", "format": "date-time" } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string", "maxLength": 512 } },
           { "name": "before", "in": "query", "schema": { "type": "string", "format": "date-time" } }
         ],
         "responses": {
@@ -2073,13 +2075,14 @@
       },
       "AuditPage": {
         "type": "object",
-        "required": ["entries", "nextBefore"],
+        "required": ["entries", "nextBefore", "nextCursor"],
         "properties": {
           "entries": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/AuditLog" }
           },
-          "nextBefore": { "type": ["string", "null"], "format": "date-time" }
+          "nextBefore": { "type": ["string", "null"], "format": "date-time" },
+          "nextCursor": { "type": ["string", "null"] }
         }
       },
       "CreateClientRequest": {

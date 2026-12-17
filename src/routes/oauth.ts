@@ -225,27 +225,60 @@ router.get("/:provider/callback", async (req: Request, res: Response) => {
       return;
     }
 
-    // New user — create with OAuth provider info, no password
-    [user] = await db
-      .insert(users)
-      .values({
-        clientId: client.id,
-        email: userInfo.email.toLowerCase(),
-        oauthProvider: provider,
-        oauthProviderId: userInfo.providerId,
-        emailVerified: true, // Provider already verified the email
-      })
-      .returning();
+    // New user — create with OAuth provider info and default roles atomically
+    const created = await db.transaction(async (tx) => {
+      const [inserted] = await tx
+        .insert(users)
+        .values({
+          clientId: client.id,
+          email: userInfo.email.toLowerCase(),
+          oauthProvider: provider,
+          oauthProviderId: userInfo.providerId,
+          emailVerified: true, // Provider already verified the email
+        })
+        .onConflictDoNothing()
+        .returning();
 
-    await assignDefaultRoles(user.id, client.id);
-
-    await audit(req, {
-      clientId: client.id,
-      action: "user.registered",
-      actorType: "user",
-      actorId: user.id,
-      details: { method: provider },
+      if (!inserted) return null;
+      await assignDefaultRoles(inserted.id, client.id, tx);
+      return inserted;
     });
+
+    if (created) {
+      user = created;
+      await audit(req, {
+        clientId: client.id,
+        action: "user.registered",
+        actorType: "user",
+        actorId: user.id,
+        details: { method: provider },
+      });
+    } else {
+      // Another request created the same email concurrently
+      const [raced] = await db
+        .select()
+        .from(users)
+        .where(
+          and(
+            eq(users.clientId, client.id),
+            eq(users.email, userInfo.email.toLowerCase())
+          )
+        )
+        .limit(1);
+
+      if (!raced || !raced.isActive) {
+        redirectBack({ error: "account_inactive" });
+        return;
+      }
+      if (
+        raced.oauthProvider !== provider ||
+        raced.oauthProviderId !== userInfo.providerId
+      ) {
+        redirectBack({ error: "account_mismatch" });
+        return;
+      }
+      user = raced;
+    }
   } else if (!user.oauthProvider) {
     // Existing email/password or provisioned user — link OAuth provider.
     // If the email was never verified, clear any pre-registered password

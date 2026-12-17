@@ -237,6 +237,34 @@ describe("Service accounts", () => {
 
     expect(assign.status).toBe(404);
     expect(assign.body.error).toBe("Role not found");
+
+    // Revoking a foreign role also returns 404 ROLE_NOT_FOUND
+    const foreignRevoke = await request(app)
+      .delete(`/service-accounts/${account.id}/roles/${otherRole.body.id}`)
+      .set(auth(admin.accessToken));
+    expect(foreignRevoke.status).toBe(404);
+    expect(foreignRevoke.body.code).toBe("ROLE_NOT_FOUND");
+
+    // Revoking a valid but unassigned role does not emit a bogus audit event
+    const noopRevoke = await request(app)
+      .delete(`/service-accounts/${account.id}/roles/${usersReadRoleId}`)
+      .set(auth(admin.accessToken));
+    expect(noopRevoke.status).toBe(200);
+
+    const { db } = await import("../src/db");
+    const { auditLogs } = await import("../src/db/schema");
+    const { and, eq } = await import("drizzle-orm");
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.clientId, client.id),
+          eq(auditLogs.action, "service_account.role_revoked"),
+          eq(auditLogs.targetId, account.id)
+        )
+      );
+    expect(rows).toHaveLength(0);
   });
 
   it("requires roles:write to attach or revoke service account roles", async () => {

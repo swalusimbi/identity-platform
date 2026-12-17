@@ -21,7 +21,13 @@ const envSchema = z
     JWT_PUBLIC_KEY: z.string().optional(),
     JWT_KEY_ID: z.string().default("identity-platform-v1"),
     JWT_ISSUER: z.string().optional(),
-    JWT_ACCESS_EXPIRY: z.string().default("15m"),
+    JWT_ACCESS_EXPIRY: z
+      .string()
+      .regex(
+        /^[1-9]\d*[smhd]$/,
+        "JWT_ACCESS_EXPIRY must be a positive duration like 15m, 1h or 900s"
+      )
+      .default("15m"),
     JWT_REFRESH_EXPIRY_DAYS: z.coerce.number().default(7),
     REFRESH_RETRY_GRACE_SECONDS: z.coerce.number().int().min(1).max(60).default(10),
 

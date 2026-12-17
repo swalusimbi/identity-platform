@@ -12,7 +12,7 @@ import {
   issueSession,
   prepareSession,
 } from "../services/session";
-import { AppError } from "../utils/errors";
+import { AppError, isUniqueViolation } from "../utils/errors";
 import { env } from "../utils/env";
 import { audit } from "../services/audit";
 import {
@@ -179,18 +179,29 @@ router.post("/register", strictLimiter, async (req: Request, res: Response) => {
 
   if (existing) throw AppError.conflict("Email already registered", "EMAIL_EXISTS");
 
-  // Create user
+  // Create user and default roles atomically
   const passwordHash = await hashPassword(body.password);
-  const [user] = await db
-    .insert(users)
-    .values({
-      clientId: client.id,
-      email: body.email.toLowerCase(),
-      passwordHash,
-    })
-    .returning({ id: users.id, email: users.email });
+  let user: { id: string; email: string };
+  try {
+    user = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(users)
+        .values({
+          clientId: client.id,
+          email: body.email.toLowerCase(),
+          passwordHash,
+        })
+        .returning({ id: users.id, email: users.email });
 
-  await assignDefaultRoles(user.id, client.id);
+      await assignDefaultRoles(created.id, client.id, tx);
+      return created;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      throw AppError.conflict("Email already registered", "EMAIL_EXISTS");
+    }
+    throw err;
+  }
 
   const session = await issueSession(user, client, req);
 

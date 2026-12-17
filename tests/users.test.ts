@@ -94,6 +94,26 @@ describe("user management API", () => {
     expect(sentMails).toHaveLength(0);
   });
 
+  it("deduplicates roleIds when provisioning a user", async () => {
+    const role = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({ name: "dedup-provision-role" });
+    expect(role.status).toBe(201);
+
+    const res = await request(app)
+      .post("/users")
+      .set(auth(admin.accessToken))
+      .send({
+        email: "dedup-roles-user@example.com",
+        roleIds: [role.body.id, role.body.id],
+        sendInvite: false,
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.roleIds).toEqual([role.body.id]);
+  });
+
   it("rejects duplicate emails", async () => {
     const res = await request(app)
       .post("/users")
@@ -183,6 +203,28 @@ describe("user management API", () => {
         clientSecret: client.clientSecret,
       });
     expect(back.status).toBe(200);
+  });
+
+  it("blocks an authenticated user from deactivating themselves", async () => {
+    const res = await request(app)
+      .patch(`/users/${admin.id}`)
+      .set(auth(admin.accessToken))
+      .send({ isActive: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("SELF_DEACTIVATION_FORBIDDEN");
+
+    // Admin can still log in
+    const login = await request(app)
+      .post("/auth/login")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: admin.email,
+        password: admin.password,
+        clientId: client.clientId,
+        clientSecret: client.clientSecret,
+      });
+    expect(login.status).toBe(200);
   });
 
   it("provisions through an API key, the server-to-server pattern", async () => {
