@@ -788,7 +788,7 @@ The SDK surfaces every non-OK response as `AuthApiError` carrying `status`, `cod
 | 403 | `INVALID_ADMIN_KEY` | Wrong `X-Admin-Key` on `/clients` |
 | 404 | `ROUTE_NOT_FOUND` | No such route, check the base URL and path |
 | 404 | `USER_NOT_FOUND` / `ROLE_NOT_FOUND` / `CLIENT_NOT_FOUND` / `SESSION_NOT_FOUND` / `API_KEY_NOT_FOUND` / `SERVICE_ACCOUNT_NOT_FOUND` | The resource does not exist in this application |
-| 409 | `EMAIL_EXISTS` / `PERMISSION_EXISTS` / `SERVICE_ACCOUNT_EXISTS` | The resource already exists |
+| 409 | `EMAIL_EXISTS` / `ROLE_EXISTS` / `PERMISSION_EXISTS` / `SERVICE_ACCOUNT_EXISTS` | The resource already exists |
 | 413 | `PAYLOAD_TOO_LARGE` | The body is over the 16 KB cap |
 | 415 | `UNSUPPORTED_ENCODING` / `UNSUPPORTED_CHARSET` | The body uses an encoding or charset the platform does not read |
 | 429 | `RATE_LIMITED` | A rate limit was hit, honor `X-RateLimit-Reset` |

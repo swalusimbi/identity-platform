@@ -267,6 +267,40 @@ describe("roles and permissions", () => {
       );
     expect(rows).toHaveLength(0);
   });
+
+  it("deduplicates permissionIds on role creation/update and returns 409 ROLE_EXISTS on duplicate names", async () => {
+    const perm = await request(app)
+      .post("/roles/permissions")
+      .set(auth(admin.accessToken))
+      .send({ resource: "dedup", action: "read" });
+    expect(perm.status).toBe(201);
+
+    // Duplicate permissionIds in POST /roles must not crash
+    const created = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({
+        name: "dedup-role",
+        permissionIds: [perm.body.id, perm.body.id],
+      });
+    expect(created.status).toBe(201);
+
+    // Duplicate role name returns 409 ROLE_EXISTS instead of 500
+    const dupName = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({ name: "dedup-role" });
+    expect(dupName.status).toBe(409);
+    expect(dupName.body.code).toBe("ROLE_EXISTS");
+
+    // Duplicate permissionIds in PUT /roles/:id/permissions must not wipe or crash
+    const replaced = await request(app)
+      .put(`/roles/${created.body.id}/permissions`)
+      .set(auth(admin.accessToken))
+      .send({ permissionIds: [perm.body.id, perm.body.id] });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.permissionIds).toEqual([perm.body.id]);
+  });
 });
 
 describe("wildcard permissions on user tokens", () => {

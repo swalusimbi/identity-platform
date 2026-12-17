@@ -200,28 +200,37 @@ router.post(
   async (req: Request, res: Response) => {
     const body = createRoleSchema.parse(req.body);
     const clientId = authenticatedClientId(req);
+    const permissionIds = [...new Set(body.permissionIds ?? [])];
 
-    await assertPermissionsBelongToClient(body.permissionIds ?? [], clientId);
+    await assertPermissionsBelongToClient(permissionIds, clientId);
 
-    const [role] = await db
-      .insert(roles)
-      .values({
-        clientId,
-        name: body.name,
-        description: body.description,
-        isDefault: body.isDefault ?? false,
-      })
-      .returning();
+    const role = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(roles)
+        .values({
+          clientId,
+          name: body.name,
+          description: body.description,
+          isDefault: body.isDefault ?? false,
+        })
+        .onConflictDoNothing()
+        .returning();
 
-    // Attach permissions if provided
-    if (body.permissionIds && body.permissionIds.length > 0) {
-      await db.insert(rolePermissions).values(
-        body.permissionIds.map((pid) => ({
-          roleId: role.id,
-          permissionId: pid,
-        }))
-      );
-    }
+      if (!created) {
+        throw AppError.conflict("Role already exists", "ROLE_EXISTS");
+      }
+
+      if (permissionIds.length > 0) {
+        await tx.insert(rolePermissions).values(
+          permissionIds.map((pid) => ({
+            roleId: created.id,
+            permissionId: pid,
+          }))
+        );
+      }
+
+      return created;
+    });
 
     await audit(req, {
       clientId,
@@ -244,9 +253,10 @@ router.put(
     const roleId = z.string().uuid().parse(req.params.id);
     const clientId = authenticatedClientId(req);
 
-    const { permissionIds } = z
+    const { permissionIds: rawPermissionIds } = z
       .object({ permissionIds: z.array(z.string().uuid()) })
       .parse(req.body);
+    const permissionIds = [...new Set(rawPermissionIds)];
 
     // Verify role belongs to this client
     const [role] = await db
@@ -259,14 +269,16 @@ router.put(
 
     await assertPermissionsBelongToClient(permissionIds, clientId);
 
-    // Replace: delete existing, insert new
-    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, roleId));
+    // Replace atomically so a failed insert can never leave the role empty
+    await db.transaction(async (tx) => {
+      await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, roleId));
 
-    if (permissionIds.length > 0) {
-      await db.insert(rolePermissions).values(
-        permissionIds.map((pid) => ({ roleId, permissionId: pid }))
-      );
-    }
+      if (permissionIds.length > 0) {
+        await tx.insert(rolePermissions).values(
+          permissionIds.map((pid) => ({ roleId, permissionId: pid }))
+        );
+      }
+    });
 
     await audit(req, {
       clientId,

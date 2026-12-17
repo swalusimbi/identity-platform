@@ -94,6 +94,26 @@ describe("user management API", () => {
     expect(sentMails).toHaveLength(0);
   });
 
+  it("deduplicates roleIds when provisioning a user", async () => {
+    const role = await request(app)
+      .post("/roles")
+      .set(auth(admin.accessToken))
+      .send({ name: "dedup-provision-role" });
+    expect(role.status).toBe(201);
+
+    const res = await request(app)
+      .post("/users")
+      .set(auth(admin.accessToken))
+      .send({
+        email: "dedup-roles-user@example.com",
+        roleIds: [role.body.id, role.body.id],
+        sendInvite: false,
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.roleIds).toEqual([role.body.id]);
+  });
+
   it("rejects duplicate emails", async () => {
     const res = await request(app)
       .post("/users")

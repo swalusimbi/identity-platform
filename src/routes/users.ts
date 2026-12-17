@@ -9,7 +9,7 @@ import { assertPermission, requirePermission } from "../middleware/authorize";
 import { createAccountToken } from "../services/accountToken";
 import { sendMail } from "../services/mailer";
 import { audit, auditActor } from "../services/audit";
-import { AppError } from "../utils/errors";
+import { AppError, isUniqueViolation } from "../utils/errors";
 
 const router = Router();
 
@@ -38,7 +38,7 @@ router.post(
     const body = createUserSchema.parse(req.body);
     const clientId = authenticatedClientId(req);
     const email = body.email.toLowerCase();
-    const roleIds = body.roleIds ?? [];
+    const roleIds = [...new Set(body.roleIds ?? [])];
 
     if (roleIds.length > 0) {
       assertPermission(req, "roles:write");
@@ -80,15 +80,27 @@ router.post(
     }
 
     // No password, the invite link sets it
-    const [user] = await db
-      .insert(users)
-      .values({ clientId, email })
-      .returning({ id: users.id, email: users.email });
+    let user: { id: string; email: string };
+    try {
+      user = await db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(users)
+          .values({ clientId, email })
+          .returning({ id: users.id, email: users.email });
 
-    if (roleIds.length > 0) {
-      await db
-        .insert(userRoles)
-        .values(roleIds.map((roleId) => ({ userId: user.id, roleId, clientId })));
+        if (roleIds.length > 0) {
+          await tx
+            .insert(userRoles)
+            .values(roleIds.map((roleId) => ({ userId: created.id, roleId, clientId })));
+        }
+
+        return created;
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw AppError.conflict("Email already registered", "EMAIL_EXISTS");
+      }
+      throw err;
     }
 
     // Same tolerance as bootstrap: the user exists either way, a mail

@@ -75,22 +75,26 @@ export async function getUserPermissions(
   return rows.map((r) => `${r.resource}:${r.action}`);
 }
 
+type DbExecutor = Pick<typeof db, "select" | "insert">;
+
 /**
  * Auto-assign default role(s) for a client to a new user
  */
 export async function assignDefaultRoles(
   userId: string,
-  clientId: string
+  clientId: string,
+  executor: DbExecutor = db
 ): Promise<void> {
-  const defaultRoles = await db
+  const defaultRoles = await executor
     .select({ id: roles.id })
     .from(roles)
     .where(and(eq(roles.clientId, clientId), eq(roles.isDefault, true)));
 
   if (defaultRoles.length > 0) {
-    await db.insert(userRoles).values(
-      defaultRoles.map((r) => ({ userId, roleId: r.id, clientId }))
-    );
+    await executor
+      .insert(userRoles)
+      .values(defaultRoles.map((r) => ({ userId, roleId: r.id, clientId })))
+      .onConflictDoNothing();
   }
 }
 
