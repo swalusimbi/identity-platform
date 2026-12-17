@@ -73,7 +73,7 @@ Operator events carry the affected client's id as `clientId`, so every row in th
 
 `GET /audit`, authenticated, behind a dedicated `audit:read` permission. Deliberately not `users:read`: reading history is more sensitive than reading state and gets its own grant. Tenant bootstrap does not include it in the management role, an admin grants it knowingly.
 
-Reads are scoped to the caller's client with no exceptions. Filters: `action`, `actorId`, `targetId`, `from`, `to`, plus `limit` (default 50, max 200) and `before` cursor for paging, newest first.
+Reads are scoped to the caller's client with no exceptions. Filters: `action`, `actorId`, `targetId`, `from`, `to`, plus `limit` (default 50, max 200) and `cursor` (composite `(createdAt, id)` keyset cursor, newest first) or legacy `before` timestamp for paging.
 
 ## What is guaranteed
 

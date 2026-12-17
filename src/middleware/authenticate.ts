@@ -47,9 +47,18 @@ export async function authenticate(
   const authHeader = req.headers.authorization;
   if (!authHeader) throw AppError.unauthorized("Missing authorization header", "UNAUTHENTICATED");
 
-  const [scheme, token] = authHeader.split(" ");
+  const match = authHeader.trim().match(/^(Bearer|ApiKey)\s+(\S+)$/i);
+  if (!match) {
+    throw AppError.unauthorized(
+      "Invalid authorization scheme. Use: Bearer <jwt> or ApiKey <key>",
+      "INVALID_AUTHORIZATION"
+    );
+  }
 
-  if (scheme === "Bearer" && token) {
+  const scheme = match[1].toLowerCase();
+  const token = match[2];
+
+  if (scheme === "bearer") {
     // JWT authentication
     try {
       req.user = await verifyAccessToken(token) as Express.IdentityPlatformUser;
@@ -64,7 +73,7 @@ export async function authenticate(
     }
   }
 
-  if (scheme === "ApiKey" && token) {
+  if (scheme === "apikey") {
     // API key authentication
     const hash = hashApiKey(token);
     const now = new Date();
