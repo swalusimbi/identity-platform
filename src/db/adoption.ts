@@ -16,8 +16,12 @@ interface MigrationMarker {
   probe: { table: string; column?: string };
 }
 
-// One marker per migration, in journal order. Every new migration
-// must add its marker here; the tests fail when one is missing.
+// Pre-journal adoption markers, frozen at 0000 through 0008.
+// These probes exist strictly for `db:baseline` when adopting legacy
+// push-managed databases that predate the migrations journal. Once
+// drizzle.__drizzle_migrations exists, `db:migrate` validates recorded
+// rows against drizzle/meta/_journal.json and never re-probes these
+// markers, so newer index-only migrations or column drops remain safe.
 export const MIGRATION_MARKERS: MigrationMarker[] = [
   { tag: "0000_known_maria_hill", probe: { table: "clients" } },
   { tag: "0001_clear_fixer", probe: { table: "account_tokens" } },
@@ -80,21 +84,22 @@ export async function databaseIsPopulated(sql: postgres.Sql): Promise<boolean> {
 }
 
 /**
- * Detect the contiguous prefix of migrations already reflected in the
- * live schema. Throws when the schema matches a later migration but
- * not an earlier one, which no push or migrate history can produce.
+ * Detect the contiguous prefix of legacy migrations (0000 through 0008)
+ * already reflected in a push-managed live schema. Throws when the schema
+ * matches a later marker but not an earlier one, which no push or migrate
+ * history can produce.
  */
 export async function detectAppliedMigrations(
-  sql: postgres.Sql
+  sql: postgres.Sql,
+  migrationsFolder = "drizzle"
 ): Promise<string[]> {
-  const journal = readJournal();
-  const known = new Set(MIGRATION_MARKERS.map((m) => m.tag));
-  const unmarked = journal.filter((e) => !known.has(e.tag));
-  if (unmarked.length > 0) {
-    throw new Error(
-      `No adoption marker defined for: ${unmarked.map((e) => e.tag).join(", ")}. ` +
-        "Add markers to MIGRATION_MARKERS in src/db/adoption.ts."
-    );
+  const journal = readJournal(migrationsFolder);
+  for (let i = 0; i < MIGRATION_MARKERS.length; i += 1) {
+    if (journal[i]?.tag !== MIGRATION_MARKERS[i].tag) {
+      throw new Error(
+        `Adoption marker ${MIGRATION_MARKERS[i].tag} does not match journal entry ${i} (${journal[i]?.tag ?? "missing"}).`
+      );
+    }
   }
 
   const applied: string[] = [];
@@ -138,34 +143,17 @@ function loadMigrationRows(
   });
 }
 
-/** How many leading migrations the live schema reflects. */
-async function presentMarkerPrefix(sql: postgres.Sql): Promise<number> {
-  let count = 0;
-  let prefixEnded = false;
-  for (const marker of MIGRATION_MARKERS) {
-    const present = await probeExists(sql, marker.probe);
-    if (present && prefixEnded) {
-      throw new Error(
-        `Schema matches ${marker.tag} but not an earlier migration. ` +
-          "This schema does not correspond to any migration prefix."
-      );
-    }
-    if (present) count += 1;
-    else prefixEnded = true;
-  }
-  return count;
-}
-
 /**
- * Prove that an existing journal contains the migration prefix visible
- * in the schema. Counts catch interrupted tail inserts while timestamps
- * and hashes catch missing, reordered or manually substituted rows.
+ * Validate an existing migrations journal against the leading entries
+ * and SHA-256 hashes of drizzle/meta/_journal.json without re-probing
+ * live schema columns. Catches empty journals on populated databases,
+ * journals ahead of the codebase and tampered, reordered or substituted rows.
  */
-export async function assertJournalMatchesSchemaPrefix(
+export async function assertJournalIntegrity(
   sql: postgres.Sql,
   migrationsFolder = "drizzle"
 ): Promise<void> {
-  const reflected = await presentMarkerPrefix(sql);
+  const journal = readJournal(migrationsFolder);
   const recorded = await sql<
     { hash: string; createdAt: string | number | null }[]
   >`
@@ -173,27 +161,31 @@ export async function assertJournalMatchesSchemaPrefix(
     FROM drizzle.__drizzle_migrations
     ORDER BY created_at ASC, id ASC`;
 
-  if (recorded.length < reflected) {
-    throw new Error(
-      [
-        `The migrations journal records ${recorded.length} migration(s) but the`,
-        `schema reflects at least ${reflected}. The journal is incomplete.`,
-        "Recover by dropping the journal and baselining again:",
-        "",
-        "  DROP SCHEMA drizzle CASCADE   (in psql)",
-        "  npm run db:baseline -- --apply",
-        "",
-        "See docs/operations/adopting-an-existing-database.md",
-      ].join("\n")
-    );
+  if (recorded.length === 0) {
+    if (await databaseIsPopulated(sql)) {
+      throw new Error(
+        [
+          "The migrations journal exists but records 0 migrations on a populated database.",
+          "The journal is incomplete.",
+          "Recover by dropping the journal and baselining again:",
+          "",
+          "  DROP SCHEMA drizzle CASCADE   (in psql)",
+          "  npm run db:baseline -- --apply",
+          "",
+          "See docs/operations/adopting-an-existing-database.md",
+        ].join("\n")
+      );
+    }
+    return;
   }
 
-  if (recorded.length > reflected) {
+  if (recorded.length > journal.length) {
     throw new Error(
       [
-        `The migrations journal records ${recorded.length} migration(s) but the`,
-        `schema reflects only ${reflected}. The journal is ahead of the schema.`,
-        "Recover from a known good database backup or re-baseline the verified schema.",
+        `The migrations journal records ${recorded.length} migration(s) but only`,
+        `${journal.length} exist in ${migrationsFolder}/meta/_journal.json.`,
+        "The journal is ahead of this build.",
+        "Deploy a build that includes those migrations or restore from a known good backup.",
         "",
         "See docs/operations/adopting-an-existing-database.md",
       ].join("\n")
@@ -201,7 +193,7 @@ export async function assertJournalMatchesSchemaPrefix(
   }
 
   const expected = loadMigrationRows(
-    MIGRATION_MARKERS.slice(0, reflected).map((marker) => marker.tag),
+    journal.slice(0, recorded.length).map((entry) => entry.tag),
     migrationsFolder
   );
   const mismatch = expected.findIndex(
@@ -213,7 +205,7 @@ export async function assertJournalMatchesSchemaPrefix(
   if (mismatch !== -1) {
     throw new Error(
       [
-        `The migrations journal does not match the expected schema prefix at migration ${mismatch + 1}.`,
+        `The migrations journal does not match the expected migration history at migration ${mismatch + 1}.`,
         "The journal is inconsistent and migrations cannot run safely.",
         "Recover by dropping the journal and baselining again:",
         "",
@@ -271,10 +263,12 @@ export async function baselineJournal(
  * Refuse to run automatic migrations when the database is not in a
  * state migrate can safely advance:
  *   - populated but no journal: push managed, needs baselining
- *   - journal and schema prefixes disagree: interrupted, reordered or
- *     manually substituted migration history
+ *   - journal does not match a valid leading prefix of _journal.json
  */
-export async function assertSafeToMigrate(sql: postgres.Sql): Promise<void> {
+export async function assertSafeToMigrate(
+  sql: postgres.Sql,
+  migrationsFolder = "drizzle"
+): Promise<void> {
   const populated = await databaseIsPopulated(sql);
   const hasJournal = await journalExists(sql);
 
@@ -295,5 +289,5 @@ export async function assertSafeToMigrate(sql: postgres.Sql): Promise<void> {
     );
   }
 
-  await assertJournalMatchesSchemaPrefix(sql);
+  await assertJournalIntegrity(sql, migrationsFolder);
 }
