@@ -386,7 +386,9 @@ export const auditLogs = pgTable(
     ip: varchar("ip", { length: 45 }),
     userAgent: text("user_agent"),
     details: jsonb("details"),
-    createdAt: timestamp("created_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at", { precision: 3, withTimezone: true })
+      .defaultNow()
+      .notNull(),
   },
   (table) => [
     // The read API filters by client and pages newest first

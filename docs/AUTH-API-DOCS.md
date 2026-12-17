@@ -611,7 +611,7 @@ Every mutating action is recorded append only: who did what, when, from where. T
 
 **GET /audit**: the client's history, newest first (requires `audit:read`, a dedicated grant not included in the bootstrap management role)
 
-Query parameters: `action`, `actorId`, `targetId`, `from`, `to`, `limit` (default 50, max 200) and `before` for paging.
+Query parameters: `action`, `actorId`, `targetId`, `from`, `to`, `limit` (default 50, max 200), `cursor` (composite `(createdAt, id)` keyset cursor) and legacy `before` timestamp for paging.
 
 ```json
 // Response 200
@@ -631,11 +631,12 @@ Query parameters: `action`, `actorId`, `targetId`, `from`, `to`, `limit` (defaul
       "createdAt": "2026-07-05T12:00:00.000Z"
     }
   ],
-  "nextBefore": "2026-07-05T11:58:41.221Z"
+  "nextBefore": "2026-07-05T11:58:41.221Z",
+  "nextCursor": "eyJjIjoiMjAyNi0wNy0wNVQxMTo1ODo0MS4yMjFaIiwiaSI6InV1aWQifQ"
 }
 ```
 
-Pass `nextBefore` back as `?before=` to fetch the next older page, `null` means the history is exhausted. Rows are retained for `AUDIT_RETENTION_DAYS` (default 365).
+Pass `nextCursor` back as `?cursor=` (or `nextBefore` as `?before=` for legacy callers) to fetch the next older page; `null` means the history is exhausted. Rows are retained for `AUDIT_RETENTION_DAYS` (default 365).
 
 ---
 
@@ -766,6 +767,7 @@ The SDK surfaces every non-OK response as `AuthApiError` carrying `status`, `cod
 | 400 | `RESET_URL_NOT_CONFIGURED` / `VERIFY_URL_NOT_CONFIGURED` | The application has no reset or verification link URL registered |
 | 400 | `UNKNOWN_ROLE` / `UNKNOWN_PERMISSION` | A referenced role or permission does not exist in this application |
 | 400 | `SELF_DEACTIVATION_FORBIDDEN` | An authenticated user tried to deactivate their own account |
+| 400 | `INVALID_CURSOR` | The pagination cursor on `/audit` is malformed |
 | 400 | `SERVICE_ACCOUNT_INACTIVE` | The service account is deactivated |
 | 400 | `UNSUPPORTED_PROVIDER` / `PROVIDER_DISABLED` | The OAuth provider is unknown or not configured |
 | 400 | `REDIRECT_URI_NOT_REGISTERED` | The redirect URI is not registered for this application |
