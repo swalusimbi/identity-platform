@@ -8,6 +8,7 @@
  *   DATABASE_URL=postgresql://... npx tsx scripts/baseline-migrations.ts
  *   DATABASE_URL=postgresql://... npx tsx scripts/baseline-migrations.ts --apply
  */
+import "dotenv/config";
 import postgres from "postgres";
 import {
   detectAppliedMigrations,

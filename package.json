@@ -27,6 +27,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate": "tsx src/db/migrate.ts",
+    "db:migrate:prod": "node dist/db/migrate.js",
     "db:baseline": "tsx scripts/baseline-migrations.ts"
   },
   "dependencies": {
