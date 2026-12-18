@@ -144,7 +144,10 @@ export const rolePermissions = pgTable(
       .notNull()
       .references(() => permissions.id, { onDelete: "cascade" }),
   },
-  (table) => [primaryKey({ columns: [table.roleId, table.permissionId] })]
+  (table) => [
+    primaryKey({ columns: [table.roleId, table.permissionId] }),
+    index("role_permissions_permission_idx").on(table.permissionId),
+  ]
 );
 
 export const rolePermissionsRelations = relations(
@@ -179,6 +182,7 @@ export const userRoles = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.userId, table.roleId, table.clientId] }),
+    index("user_roles_role_idx").on(table.roleId),
   ]
 );
 
@@ -244,6 +248,7 @@ export const serviceAccountRoles = pgTable(
     primaryKey({
       columns: [table.serviceAccountId, table.roleId, table.clientId],
     }),
+    index("service_account_roles_role_idx").on(table.roleId),
   ]
 );
 
@@ -319,7 +324,10 @@ export const accountTokens = pgTable(
     usedAt: timestamp("used_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (table) => [index("account_tokens_user_idx").on(table.userId)]
+  (table) => [
+    index("account_tokens_user_idx").on(table.userId),
+    index("account_tokens_expires_idx").on(table.expiresAt),
+  ]
 );
 
 export const accountTokensRelations = relations(accountTokens, ({ one }) => ({
@@ -353,6 +361,7 @@ export const apiKeys = pgTable(
   },
   (table) => [
     index("api_keys_client_idx").on(table.clientId),
+    index("api_keys_service_account_idx").on(table.serviceAccountId),
     // Lookups during authentication are by hash, never by prefix
     uniqueIndex("api_keys_key_hash_idx").on(table.keyHash),
   ]
@@ -393,7 +402,21 @@ export const auditLogs = pgTable(
   (table) => [
     // The read API filters by client and pages newest first
     index("audit_logs_client_created_idx").on(table.clientId, table.createdAt),
-    index("audit_logs_client_action_idx").on(table.clientId, table.action),
+    index("audit_logs_client_action_created_idx").on(
+      table.clientId,
+      table.action,
+      table.createdAt
+    ),
+    index("audit_logs_client_actor_created_idx").on(
+      table.clientId,
+      table.actorId,
+      table.createdAt
+    ),
+    index("audit_logs_client_target_created_idx").on(
+      table.clientId,
+      table.targetId,
+      table.createdAt
+    ),
     // Retention pruning scans by age alone
     index("audit_logs_created_idx").on(table.createdAt),
   ]
