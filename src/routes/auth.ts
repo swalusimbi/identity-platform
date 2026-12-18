@@ -291,20 +291,21 @@ router.post("/refresh", async (req: Request, res: Response) => {
   const tokenHash = hashToken(rawToken);
   const operationHash = hashToken(operationId);
 
-  // Find and validate the stored refresh token
-  const [stored] = await db
-    .select()
+  // Find and validate the stored refresh token and owning user in one join
+  const [row] = await db
+    .select({
+      stored: refreshTokens,
+      owner: users,
+    })
     .from(refreshTokens)
+    .leftJoin(
+      users,
+      and(eq(users.id, refreshTokens.userId), eq(users.clientId, client.id))
+    )
     .where(eq(refreshTokens.tokenHash, tokenHash))
     .limit(1);
-
-  const [owner] = stored
-    ? await db
-        .select()
-        .from(users)
-        .where(and(eq(users.id, stored.userId), eq(users.clientId, client.id)))
-        .limit(1)
-    : [];
+  const stored = row?.stored;
+  const owner = row?.owner ?? undefined;
 
   if (!stored || stored.revoked || stored.expiresAt < new Date()) {
     // A matching operation may be a retry after a lost response. Other
