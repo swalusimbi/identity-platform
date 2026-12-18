@@ -4,7 +4,7 @@ import { db } from "../db";
 import { users, refreshTokens } from "../db/schema";
 import { eq, and, gt } from "drizzle-orm";
 import { timingSafeEqual } from "crypto";
-import { hashPassword, verifyPassword } from "../services/password";
+import { hashPassword, verifyPassword, verifyDummyPassword } from "../services/password";
 import { hashToken, type TokenPair } from "../services/token";
 import {
   verifyClientCredentials,
@@ -239,9 +239,9 @@ router.post("/login", loginIpLimiter, loginAccountLimiter, async (req: Request, 
     )
     .limit(1);
 
-  // Constant-time: always hash even if user doesn't exist (timing attack prevention)
+  // Constant-time: always verify against a dummy Argon2id hash if user doesn't exist
   if (!user || !user.passwordHash) {
-    await hashPassword("dummy-password-for-timing");
+    await verifyDummyPassword(body.password);
     await audit(req, {
       clientId: client.id,
       action: "user.login_failed",

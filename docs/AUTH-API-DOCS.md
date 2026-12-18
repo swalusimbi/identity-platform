@@ -797,6 +797,7 @@ The SDK surfaces every non-OK response as `AuthApiError` carrying `status`, `cod
 | 500 | `INTERNAL_ERROR` | An unexpected failure, details are only in the platform logs |
 | 502 | `MAIL_UNAVAILABLE` | The mail could not be sent right now, retry shortly |
 | 503 | `JWKS_NOT_CONFIGURED` | The deployment has no signing keys, so JWKS is unavailable |
+| 503 | `SERVICE_BUSY` | The password hashing queue is full, retry shortly |
 
 ---
 

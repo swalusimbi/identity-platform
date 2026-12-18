@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll } from "vitest";
 import request from "supertest";
 import app from "../src/app";
 import { hasScope } from "../src/services/apiKey";
+import { createConcurrencyGate } from "../src/services/password";
+import { AppError } from "../src/utils/errors";
 import {
   createTestClient,
   registerTestUser,
@@ -249,5 +251,44 @@ describe("API keys", () => {
       .set("Authorization", `Bearer ${admin.accessToken} extra`);
     expect(extraToken.status).toBe(401);
     expect(extraToken.body.code).toBe("INVALID_AUTHORIZATION");
+  });
+
+  it("bounds concurrent Argon2 work and fast-fails overflow with 503 SERVICE_BUSY", async () => {
+    const gate = createConcurrencyGate(2, 1);
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let maxSeen = 0;
+
+    const hold = () =>
+      gate(async () => {
+        active += 1;
+        maxSeen = Math.max(maxSeen, active);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        active -= 1;
+        return "ok";
+      });
+
+    const p1 = hold();
+    const p2 = hold();
+    const p3 = hold(); // queued (1/1)
+
+    // 4th exceeds queue cap and fails fast with 503 SERVICE_BUSY
+    await expect(hold()).rejects.toMatchObject({
+      statusCode: 503,
+      code: "SERVICE_BUSY",
+    });
+    expect(
+      await hold().catch((err) => err instanceof AppError)
+    ).toBe(true);
+
+    expect(maxSeen).toBe(2);
+    while (releases.length > 0 || active > 0) {
+      const next = releases.shift();
+      if (next) next();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    await expect(Promise.all([p1, p2, p3])).resolves.toEqual(["ok", "ok", "ok"]);
+    expect(maxSeen).toBe(2);
   });
 });
