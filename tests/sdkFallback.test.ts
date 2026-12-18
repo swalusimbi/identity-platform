@@ -167,6 +167,20 @@ describe("definitive local failures never reach the platform", () => {
       .set("Authorization", `Bearer ${expired}`);
 
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe("TOKEN_EXPIRED");
+    expect(verifyCalls).toBe(0);
+  });
+
+  it("missing or empty Bearer header: 401 with code and zero verify calls", async () => {
+    const missing = await request(protectedApp(sdk)).get("/private");
+    expect(missing.status).toBe(401);
+    expect(missing.body.code).toBe("UNAUTHENTICATED");
+
+    const empty = await request(protectedApp(sdk))
+      .get("/private")
+      .set("Authorization", "Bearer   ");
+    expect(empty.status).toBe(401);
+    expect(empty.body.code).toBe("INVALID_AUTHORIZATION");
     expect(verifyCalls).toBe(0);
   });
 
@@ -179,6 +193,7 @@ describe("definitive local failures never reach the platform", () => {
       .set("Authorization", `Bearer ${outsider.accessToken}`);
 
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe("TOKEN_INVALID");
     expect(verifyCalls).toBe(0);
   });
 
@@ -210,6 +225,7 @@ describe("definitive local failures never reach the platform", () => {
       .set("Authorization", `Bearer ${tampered}`);
 
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe("TOKEN_INVALID");
     expect(verifyCalls).toBe(0);
   });
 
@@ -219,6 +235,7 @@ describe("definitive local failures never reach the platform", () => {
       .set("Authorization", "Bearer not-even-a-jwt");
 
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe("TOKEN_INVALID");
     expect(verifyCalls).toBe(0);
   });
 
@@ -247,6 +264,7 @@ describe("definitive local failures never reach the platform", () => {
       .set("Authorization", `Bearer ${unknownKid}`);
 
     expect(res.status).toBe(401);
+    expect(res.body.code).toBe("TOKEN_INVALID");
     expect(verifyCalls).toBe(0);
   });
 });
@@ -320,6 +338,7 @@ describe("remote verification failures are availability errors, not 401 (FUP-05)
       .set("Authorization", "ApiKey sk_whatever");
 
     expect(res.status).toBe(503);
+    expect(res.body.code).toBe("IDENTITY_UNAVAILABLE");
   });
 
   it("maps a platform 429 during API key verification to 503", async () => {
