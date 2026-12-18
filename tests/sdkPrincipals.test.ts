@@ -192,6 +192,7 @@ describe("machine principals through the SDK", () => {
       .get("/purge")
       .set("Authorization", `ApiKey ${plainKey}`);
     expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe("INSUFFICIENT_SCOPE");
   });
 
   it("requirePrincipal dispatches on the authorization scheme", async () => {
@@ -205,10 +206,51 @@ describe("machine principals through the SDK", () => {
       .set("Authorization", `ApiKey ${plainKey}`);
     expect(asMachine.body.kind).toBe("api_key");
 
+    const lowerAndSpaced = await request(consumerApp(sdk))
+      .get("/who")
+      .set("Authorization", `apikey   ${plainKey}`);
+    expect(lowerAndSpaced.status).toBe(200);
+    expect(lowerAndSpaced.body.kind).toBe("api_key");
+
     const wrongScheme = await request(consumerApp(sdk))
       .get("/who")
       .set("Authorization", "Basic dXNlcjpwYXNz");
     expect(wrongScheme.status).toBe(401);
+    expect(wrongScheme.body.code).toBe("INVALID_AUTHORIZATION");
+  });
+
+  it("rejects empty or malformed ApiKey headers locally with 401 instead of 502", async () => {
+    for (const header of ["ApiKey ", "ApiKey    ", "ApiKey first second"]) {
+      const viaApiKey = await request(consumerApp(sdk))
+        .get("/machine")
+        .set("Authorization", header);
+      expect(viaApiKey.status).toBe(401);
+      expect(viaApiKey.body.code).toBe("INVALID_AUTHORIZATION");
+
+      const viaPrincipal = await request(consumerApp(sdk))
+        .get("/who")
+        .set("Authorization", header);
+      expect(viaPrincipal.status).toBe(401);
+      expect(viaPrincipal.body.code).toBe("INVALID_AUTHORIZATION");
+    }
+
+    const missing = await request(consumerApp(sdk)).get("/machine");
+    expect(missing.status).toBe(401);
+    expect(missing.body.code).toBe("UNAUTHENTICATED");
+
+    const badKey = await request(consumerApp(sdk))
+      .get("/machine")
+      .set("Authorization", "ApiKey sk_does_not_exist");
+    expect(badKey.status).toBe(401);
+    expect(badKey.body.code).toBe("INVALID_API_KEY");
+  });
+
+  it("emits INSUFFICIENT_PERMISSIONS when a user lacks a required permission", async () => {
+    const denied = await request(consumerApp(sdk))
+      .get("/purge")
+      .set(auth(admin.accessToken));
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe("INSUFFICIENT_PERMISSIONS");
   });
 });
 

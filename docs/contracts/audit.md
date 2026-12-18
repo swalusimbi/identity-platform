@@ -13,9 +13,9 @@ Every audited event is one append only row:
 | `id` | UUID |
 | `clientId` | The silo the event belongs to, always set |
 | `action` | Dotted event name from the catalog below, for example `user.login` |
-| `actorType` | `user`, `api_key`, `operator` or `anonymous` |
-| `actorId` | User id or API key id, null for operator and anonymous |
-| `targetType` | What was acted on: `user`, `role`, `permission`, `api_key`, `client`, null when the actor is the target |
+| `actorType` | `user`, `api_key`, `service_account`, `operator` or `anonymous` |
+| `actorId` | User id, API key id or service account id, null for operator and anonymous |
+| `targetType` | What was acted on: `user`, `role`, `permission`, `api_key`, `service_account`, `client`, null when the actor is the target |
 | `targetId` | Id of the target, null with it |
 | `ip` | Requesting IP as the platform saw it |
 | `userAgent` | Requesting user agent, may be null |
@@ -66,6 +66,15 @@ Routine token refreshes are deliberately not audited: one row per user per acces
 |---|---|
 | `apikey.created` / `apikey.revoked` | the acting principal, target the key, never the key material |
 | `client.created` / `client.updated` / `client.secret_rotated` / `client.bootstrapped` | operator, target the client |
+
+**Service accounts**
+
+| Action | Actor |
+|---|---|
+| `service_account.created` | the acting principal, target the service account, `details` carries `name` and `roleIds` |
+| `service_account.updated` | the acting principal, target the service account, `details.fields` lists updated fields |
+| `service_account.role_assigned` / `service_account.role_revoked` | the acting principal, target the service account, `details` carries `roleId` and `roleName` |
+| `service_account.key_created` | the acting principal, target the new `api_key`, `details` carries `name`, `keyPrefix`, `serviceAccountId` and `serviceAccountName` |
 
 Operator events carry the affected client's id as `clientId`, so every row in the table has a silo and client scoped reads see the operator actions that shaped their tenant.
 

@@ -218,6 +218,34 @@ declare global {
 }
 
 /**
+ * Parse Authorization header with trimmed whitespace and case-insensitive
+ * scheme matching. Returns null for empty tokens or trailing garbage so
+ * invalid headers fail locally with 401 instead of reaching /auth/verify.
+ */
+function parseAuthorizationHeader(
+  header: string | undefined
+): { scheme: "bearer" | "apikey"; token: string } | null {
+  if (!header) return null;
+  const match = header.trim().match(/^(Bearer|ApiKey)\s+(\S+)$/i);
+  if (!match) return null;
+  return {
+    scheme: match[1].toLowerCase() as "bearer" | "apikey",
+    token: match[2],
+  };
+}
+
+function hasPermission(granted: string[], required: string): boolean {
+  return granted.some((perm) => {
+    if (perm === "*") return true;
+    if (perm === required) return true;
+    if (required === "*") return false;
+    const parts = perm.split(":");
+    const [reqResource] = required.split(":");
+    return parts.length === 2 && parts[1] === "*" && parts[0] === reqResource;
+  });
+}
+
+/**
  * Read the token header's alg without verifying anything. Only used
  * to recognize legacy HS256 tokens, never as a trust decision.
  */
@@ -258,6 +286,7 @@ export function createAuthClient(config: AuthClientConfig) {
     {
       cacheMaxAge: 5 * 60 * 1000,
       cooldownDuration: 30 * 1000,
+      timeoutDuration: requestTimeoutMs,
     }
   );
 
@@ -450,12 +479,24 @@ export function createAuthClient(config: AuthClientConfig) {
    */
   const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
       const authHeader = req.headers.authorization;
-      if (!authHeader?.startsWith("Bearer ")) {
-        res.status(401).json({ error: "Missing authorization header" });
+      if (!authHeader) {
+        res.status(401).json({
+          error: "Missing authorization header",
+          code: "UNAUTHENTICATED",
+        });
         return;
       }
 
-      const token = authHeader.split(" ")[1];
+      const parsed = parseAuthorizationHeader(authHeader);
+      if (!parsed || parsed.scheme !== "bearer") {
+        res.status(401).json({
+          error: "Invalid authorization scheme. Use: Bearer <jwt>",
+          code: "INVALID_AUTHORIZATION",
+        });
+        return;
+      }
+
+      const { token } = parsed;
 
       try {
         req.user = await verifyTokenLocally(token) as Express.IdentityPlatformUser;
@@ -478,7 +519,11 @@ export function createAuthClient(config: AuthClientConfig) {
           !code.startsWith("ERR_");
 
         if (!legacyHs256 && !jwksUnavailable) {
-          res.status(401).json({ error: "Invalid token" });
+          if (code === "ERR_JWT_EXPIRED") {
+            res.status(401).json({ error: "Token expired", code: "TOKEN_EXPIRED" });
+            return;
+          }
+          res.status(401).json({ error: "Invalid token", code: "TOKEN_INVALID" });
           return;
         }
 
@@ -486,7 +531,10 @@ export function createAuthClient(config: AuthClientConfig) {
           const result = await verifyTokenRemote(token);
 
           if (!result.valid || !result.user) {
-            res.status(401).json({ error: result.error || "Invalid token" });
+            res.status(401).json({
+              error: result.error || "Invalid token",
+              code: result.code || "TOKEN_INVALID",
+            });
             return;
           }
 
@@ -509,16 +557,31 @@ export function createAuthClient(config: AuthClientConfig) {
    */
   const requireApiKey = async (req: Request, res: Response, next: NextFunction) => {
       const authHeader = req.headers.authorization;
-      if (!authHeader?.startsWith("ApiKey ")) {
-        res.status(401).json({ error: "Missing API key" });
+      if (!authHeader) {
+        res.status(401).json({
+          error: "Missing API key",
+          code: "UNAUTHENTICATED",
+        });
+        return;
+      }
+
+      const parsed = parseAuthorizationHeader(authHeader);
+      if (!parsed || parsed.scheme !== "apikey") {
+        res.status(401).json({
+          error: "Invalid authorization scheme. Use: ApiKey <key>",
+          code: "INVALID_AUTHORIZATION",
+        });
         return;
       }
 
       try {
-        const result = await verifyApiKey(authHeader.split(" ")[1]);
+        const result = await verifyApiKey(parsed.token);
 
         if (!result.valid || !result.apiKey) {
-          res.status(401).json({ error: result.error || "Invalid API key" });
+          res.status(401).json({
+            error: result.error || "Invalid API key",
+            code: result.code || "INVALID_API_KEY",
+          });
           return;
         }
 
@@ -546,15 +609,25 @@ export function createAuthClient(config: AuthClientConfig) {
    * that serve humans and machines alike.
    */
   const requirePrincipal = async (req: Request, res: Response, next: NextFunction) => {
-      const authHeader = req.headers.authorization ?? "";
-      if (authHeader.startsWith("Bearer ")) {
+      const authHeader = req.headers.authorization;
+      if (!authHeader) {
+        res.status(401).json({
+          error: "Missing authorization header",
+          code: "UNAUTHENTICATED",
+        });
+        return;
+      }
+
+      const parsed = parseAuthorizationHeader(authHeader);
+      if (parsed?.scheme === "bearer") {
         return requireAuth(req, res, next);
       }
-      if (authHeader.startsWith("ApiKey ")) {
+      if (parsed?.scheme === "apikey") {
         return requireApiKey(req, res, next);
       }
       res.status(401).json({
         error: "Invalid authorization scheme. Use: Bearer <jwt> or ApiKey <key>",
+        code: "INVALID_AUTHORIZATION",
       });
   };
 
@@ -815,10 +888,16 @@ export const requireAuth: AuthClient["requireAuth"] = (req, res, next) =>
  */
 function respondPlatformUnavailable(res: Response, err: unknown): void {
   if (err instanceof AuthApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
-    res.status(502).json({ error: "Identity platform rejected the verification request" });
+    res.status(502).json({
+      error: "Identity platform rejected the verification request",
+      code: "IDENTITY_REJECTED",
+    });
     return;
   }
-  res.status(503).json({ error: "Identity platform unavailable" });
+  res.status(503).json({
+    error: "Identity platform unavailable",
+    code: "IDENTITY_UNAVAILABLE",
+  });
 }
 
 /**
@@ -832,15 +911,28 @@ export function requirePermission(permission: string) {
     // machine principals carry scopes or resolved role permissions
     const perms = req.user?.permissions ?? req.principal?.permissions;
     if (!perms) {
-      res.status(401).json({ error: "Authentication required" });
+      res.status(401).json({
+        error: "Authentication required",
+        code: "UNAUTHENTICATED",
+      });
       return;
     }
-    const [resource] = permission.split(":");
 
-    if (perms.includes("*") || perms.includes(permission) || perms.includes(`${resource}:*`)) {
+    if (hasPermission(perms, permission)) {
       return next();
     }
 
-    res.status(403).json({ error: `Missing permission: ${permission}` });
+    if (!req.user && req.principal && req.principal.kind !== "user") {
+      res.status(403).json({
+        error: `API key missing scope: ${permission}`,
+        code: "INSUFFICIENT_SCOPE",
+      });
+      return;
+    }
+
+    res.status(403).json({
+      error: `Missing permission: ${permission}`,
+      code: "INSUFFICIENT_PERMISSIONS",
+    });
   };
 }

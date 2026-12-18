@@ -384,6 +384,10 @@ router.get("/", async (req: Request, res: Response) => {
       clientId: clients.clientId,
       isPublic: clients.isPublic,
       isActive: clients.isActive,
+      allowUserRegistration: clients.allowUserRegistration,
+      redirectUris: clients.redirectUris,
+      passwordResetUrl: clients.passwordResetUrl,
+      emailVerifyUrl: clients.emailVerifyUrl,
       createdAt: clients.createdAt,
     })
     .from(clients);

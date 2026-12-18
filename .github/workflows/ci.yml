@@ -52,6 +52,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Build
+        run: npm run build
+
       - name: Generate test signing keys
         run: |
           openssl genpkey -algorithm Ed25519 -out /tmp/jwt-private.pem
@@ -77,3 +80,12 @@ jobs:
 
       - name: Run integration tests
         run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Docker image
+        run: docker build -t identity-platform:ci .

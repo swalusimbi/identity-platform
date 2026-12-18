@@ -11,8 +11,6 @@ RUN npm run build && npm prune --omit=dev
 # Runtime: only what the platform needs to serve. Production safe by
 # default, development conveniences live in docker-compose.yml
 FROM node:24-alpine
-# openssl generates a dev signing key pair, only behind DEV_GENERATE_KEYS=1
-RUN apk add --no-cache openssl
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
@@ -27,4 +25,6 @@ RUN mkdir -p /data/keys \
     && chmod +x /entrypoint.sh
 USER node
 EXPOSE 5300
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 5300) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 ENTRYPOINT ["/entrypoint.sh"]

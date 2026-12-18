@@ -1,6 +1,6 @@
 # Trust Model
 
-Every request to the platform is made by one of seven principals. This document lists each one, what it must prove, what it may invoke, how its proof is verified and how fast it can be revoked. If a capability is not listed for a principal, that principal does not have it.
+Every request to the platform is made by one of eight principals. This document lists each one, what it must prove, what it may invoke, how its proof is verified and how fast it can be revoked. If a capability is not listed for a principal, that principal does not have it.
 
 The platform serves one organization. There is no cross organization trust to model, only the boundaries between the operator, the registered applications and their users.
 
@@ -11,9 +11,10 @@ The platform serves one organization. There is no cross organization trust to mo
 | Operator | Admin key | `X-Admin-Key` header | Change `ADMIN_KEY` and restart |
 | Confidential client | `cl_` id + `cs_` secret | Secret on every auth call | Rotate secret or deactivate, immediate |
 | Public client | `cl_` id only | PKCE verifier on OAuth exchange | Deactivate, immediate |
-| User, access token | JWT (EdDSA) | Signature, issuer, expiry | None until expiry, at most 15 minutes |
+| User, access token | JWT (EdDSA) | Signature, issuer, audience, expiry | None until expiry, at most 15 minutes |
 | User, refresh token | Opaque 48 byte token | Possession + owning client's credentials | Immediate, single use |
-| Machine, API key | `sk_` prefixed key | Key on every request | Immediate, checked per request |
+| Machine, plain API key | `sk_` prefixed key | Key on every request | Immediate, checked per request |
+| Machine, service account | `sk_` key owned by the account | Key on every request + active account + live roles | Immediate on key revoke, role change or account deactivation |
 | Mailbox owner | Emailed account token | Possession, single use | Consumed on use, 1 to 24 hour expiry |
 
 ## Operator
@@ -30,7 +31,7 @@ May invoke, and is the only principal that may invoke:
 
 This is deliberately a single shared secret, not a user account. The platform currently has exactly one operator per deployment and a key in the environment is the simplest thing that is honest about that. When delegated administration lands (Phase 3 on the roadmap) this becomes a real principal with an audit trail.
 
-The admin key never grants access to user data through the management APIs. `/users`, `/roles`, `/api-keys`, `/service-accounts`, `/sessions` and `/audit` require a user or API key principal belonging to the client in question.
+The admin key never grants access to user data through the management APIs. `/users`, `/roles`, `/api-keys`, `/service-accounts`, `/sessions` and `/audit` require a user, plain API key or service account principal belonging to the client in question.
 
 ## Confidential client
 
@@ -57,7 +58,8 @@ A signed EdDSA JWT, 15 minutes by default, carrying:
 | Claim | Meaning |
 |---|---|
 | `sub` | User id |
-| `cid` | Client id, both the identity home and the audience today |
+| `cid` | Internal UUID of the owning client (identity home) |
+| `aud` | Public `cl_` `clientId` of the target application, required on every verification |
 | `email` | The user's email |
 | `permissions` | Flattened `resource:action` strings, wildcards allowed |
 | `iss` | The deployment's issuer, required on verification |
@@ -79,13 +81,19 @@ An opaque token of 48 random bytes, stored only as a SHA-256 hash alongside the 
 
 Revocation is immediate because every redemption is a database check. Logout, password reset, password change and deactivation all revoke by this path. Expired rows are kept 30 days past expiry because replay detection depends on finding the revoked row.
 
-## Machine with an API key
+## Machine with a plain API key
 
 An `sk_` prefixed key (32 random bytes, the first 8 visible as an identifying prefix, stored as a SHA-256 hash). Carries flat scopes in the same `resource:action` vocabulary as user permissions, with the same wildcard rules.
 
-Checked against the database on every request, so revocation (`DELETE /api-keys/:id`) is immediate. Optional expiry of 1 to 365 days. `lastUsedAt` is updated fire and forget for operator visibility.
+Checked against the database on every request, so revocation (`DELETE /api-keys/:id`) is immediate. Optional expiry of 1 to 365 days. `lastUsedAt` is updated fire and forget (throttled to at most once per minute) for operator visibility.
 
-API keys belong to a client, act for that client's silo only and are created and revoked by users holding `api-keys:write`.
+Plain API keys belong to a client, act for that client's silo only and are created and revoked by principals holding `api-keys:write`. Requested scopes cannot exceed the caller's own permissions.
+
+## Machine with a service account
+
+A named machine identity (`service_accounts`) inside one client that holds roles through `service_account_roles` rather than flat key scopes. It authenticates with one or more `sk_` API keys created under `POST /service-accounts/:id/api-keys`.
+
+On every request, verification checks that the key is unrevoked and unexpired, the owning client is active and the service account itself is active, then resolves live permissions from the account's assigned roles. Deactivating a service account or revoking one of its roles takes effect immediately on the next request. Audit events record `actorType: "service_account"` and `actorId` set to the service account UUID.
 
 ## Mailbox owner with an account token
 
@@ -119,6 +127,6 @@ How long each credential keeps working after you decide it should not:
 | Client secret | Zero after rotation or deactivation |
 | Account token | Zero, single use and purpose bound |
 | Admin key | Until the process restarts with the new value |
-| Signing key | Swap takes effect on restart, old access tokens fail at most 15 minutes later (see [operations/key-rotation.md](operations/key-rotation.md)) |
+| Signing key | Zero downtime with dual-key overlap (`JWT_PREVIOUS_PUBLIC_KEY` and `JWT_PREVIOUS_KEY_ID`); hard cutover without overlap invalidates existing access tokens on restart (see [operations/key-rotation.md](operations/key-rotation.md)) |
 
 The only nonzero user facing window is the access token, and everything else in the design (short TTL, offline verification, rotation on refresh) exists to make that window cheap enough to accept.

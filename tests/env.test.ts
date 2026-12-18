@@ -51,4 +51,41 @@ describe("environment guardrails", () => {
       );
     }
   });
+
+  it("validates JWT_PREVIOUS_PUBLIC_KEY and JWT_PREVIOUS_KEY_ID pairing", () => {
+    const valid = parseEnv({
+      ...base,
+      ...keys,
+      JWT_KEY_ID: "v2",
+      JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+      JWT_PREVIOUS_KEY_ID: "v1",
+    });
+    expect(valid.JWT_PREVIOUS_KEY_ID).toBe("v1");
+
+    expect(() =>
+      parseEnv({ ...base, ...keys, JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY })
+    ).toThrow(/configured together/);
+
+    expect(() =>
+      parseEnv({ ...base, ...keys, JWT_PREVIOUS_KEY_ID: "v1" })
+    ).toThrow(/configured together/);
+
+    expect(() =>
+      parseEnv({
+        ...base,
+        JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+        JWT_PREVIOUS_KEY_ID: "v1",
+      })
+    ).toThrow(/requires JWT_PRIVATE_KEY and JWT_PUBLIC_KEY/);
+
+    expect(() =>
+      parseEnv({
+        ...base,
+        ...keys,
+        JWT_KEY_ID: "v1",
+        JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+        JWT_PREVIOUS_KEY_ID: "v1",
+      })
+    ).toThrow(/must differ from JWT_KEY_ID/);
+  });
 });

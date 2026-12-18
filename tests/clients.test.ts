@@ -48,8 +48,12 @@ describe("client registration (admin)", () => {
     expect(created).toBeTruthy();
     expect(created.clientSecret).toBeUndefined();
     expect(created.clientSecretHash).toBeUndefined();
-    // But it does say what kind of client this is
+    // But it does say what kind of client this is and its non-secret settings
     expect(created.isPublic).toBe(false);
+    expect(created.allowUserRegistration).toBe(true);
+    expect(created.redirectUris).toEqual(["https://app.example.com/cb"]);
+    expect(created.passwordResetUrl).toBeNull();
+    expect(created.emailVerifyUrl).toBeNull();
   });
 });
 

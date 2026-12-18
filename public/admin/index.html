@@ -95,6 +95,22 @@
               </div>
             </div>
           </div>
+
+          <form id="editClientForm" class="panel" hidden>
+            <h2>Edit client <span id="editClientTitle"></span></h2>
+            <input name="id" type="hidden" />
+            <label>Name <input name="name" required maxlength="255" /></label>
+            <label>Redirect URIs <textarea name="redirectUris" rows="3"></textarea></label>
+            <label>Password reset URL <input name="passwordResetUrl" type="url" /></label>
+            <label>Email verify URL <input name="emailVerifyUrl" type="url" /></label>
+            <div class="checks">
+              <label><input name="allowUserRegistration" type="checkbox" /> Registration</label>
+            </div>
+            <div class="form-actions">
+              <button class="primary" type="submit">Save changes</button>
+              <button id="cancelEditClient" type="button">Cancel</button>
+            </div>
+          </form>
         </section>
 
         <section class="view" id="view-overview">
@@ -150,12 +166,23 @@
                     <th>Name</th>
                     <th>Default</th>
                     <th>Permissions</th>
+                    <th></th>
                   </tr>
                 </thead>
                 <tbody id="rolesBody"></tbody>
               </table>
             </div>
           </div>
+
+          <form id="editRolePermissionsForm" class="panel" hidden>
+            <h2>Edit permissions for <span id="editRoleTitle"></span></h2>
+            <input name="roleId" type="hidden" />
+            <div id="editRolePermissionChoices" class="choice-list"></div>
+            <div class="form-actions">
+              <button class="primary" type="submit">Save permissions</button>
+              <button id="cancelEditRole" type="button">Cancel</button>
+            </div>
+          </form>
         </section>
 
         <section class="view" id="view-users">
@@ -193,6 +220,21 @@
               </div>
             </div>
           </div>
+
+          <form id="manageUserRolesForm" class="panel inline-form three">
+            <label>
+              User
+              <select id="userRoleTarget" name="userId" required></select>
+            </label>
+            <label>
+              Role
+              <select id="userRoleSelect" name="roleId" required></select>
+            </label>
+            <div class="form-actions">
+              <button class="primary" type="submit">Assign role</button>
+              <button id="revokeUserRole" type="button" class="danger">Revoke role</button>
+            </div>
+          </form>
         </section>
 
         <section class="view" id="view-apiKeys">
@@ -268,6 +310,21 @@
               </div>
             </div>
           </div>
+
+          <form id="manageServiceAccountRolesForm" class="panel inline-form three">
+            <label>
+              Service account
+              <select id="serviceAccountRoleTarget" name="serviceAccountId" required></select>
+            </label>
+            <label>
+              Role
+              <select id="serviceAccountRoleSelect" name="roleId" required></select>
+            </label>
+            <div class="form-actions">
+              <button class="primary" type="submit">Assign role</button>
+              <button id="revokeServiceAccountRole" type="button" class="danger">Revoke role</button>
+            </div>
+          </form>
         </section>
 
         <section class="view" id="view-audit">
@@ -301,6 +358,9 @@
                 </thead>
                 <tbody id="auditBody"></tbody>
               </table>
+            </div>
+            <div class="table-footer">
+              <button id="loadMoreAudit" type="button" hidden>Load more</button>
             </div>
           </div>
         </section>
