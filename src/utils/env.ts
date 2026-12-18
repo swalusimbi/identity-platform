@@ -20,6 +20,16 @@ const envSchema = z
     JWT_PRIVATE_KEY: z.string().optional(),
     JWT_PUBLIC_KEY: z.string().optional(),
     JWT_KEY_ID: z.string().default("identity-platform-v1"),
+    // Optional previous public key + key id for zero-downtime key rotation.
+    // Published alongside the current key in JWKS and accepted by platform verification.
+    JWT_PREVIOUS_PUBLIC_KEY: z
+      .string()
+      .optional()
+      .transform((v) => v || undefined),
+    JWT_PREVIOUS_KEY_ID: z
+      .string()
+      .optional()
+      .transform((v) => v || undefined),
     JWT_ISSUER: z.string().optional(),
     JWT_ACCESS_EXPIRY: z
       .string()
@@ -71,6 +81,21 @@ const envSchema = z
   .refine(
     (value) => Boolean(value.JWT_PRIVATE_KEY) === Boolean(value.JWT_PUBLIC_KEY),
     "JWT_PRIVATE_KEY and JWT_PUBLIC_KEY must be configured together"
+  )
+  .refine(
+    (value) =>
+      Boolean(value.JWT_PREVIOUS_PUBLIC_KEY) === Boolean(value.JWT_PREVIOUS_KEY_ID),
+    "JWT_PREVIOUS_PUBLIC_KEY and JWT_PREVIOUS_KEY_ID must be configured together"
+  )
+  .refine(
+    (value) =>
+      !value.JWT_PREVIOUS_PUBLIC_KEY || Boolean(value.JWT_PUBLIC_KEY),
+    "JWT_PREVIOUS_PUBLIC_KEY requires JWT_PRIVATE_KEY and JWT_PUBLIC_KEY"
+  )
+  .refine(
+    (value) =>
+      !value.JWT_PREVIOUS_KEY_ID || value.JWT_PREVIOUS_KEY_ID !== value.JWT_KEY_ID,
+    "JWT_PREVIOUS_KEY_ID must differ from JWT_KEY_ID"
   )
   .refine(
     (value) => value.MAIL_PROVIDER !== "smtp" || Boolean(value.SMTP_URL),

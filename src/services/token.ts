@@ -15,9 +15,17 @@ import { env, jwtIssuer } from "../utils/env";
 const legacySecret = new TextEncoder().encode(env.JWT_SECRET);
 const JWT_ALG = "EdDSA";
 
-let privateKeyPromise: Promise<CryptoKey> | undefined;
-let publicKeyPromise: Promise<CryptoKey> | undefined;
-let publicJwkPromise: Promise<JWK> | undefined;
+let privateKeyCache: { pem: string; promise: Promise<CryptoKey> } | undefined;
+let publicKeyCache: { pem: string; promise: Promise<CryptoKey> } | undefined;
+let previousPublicKeyCache:
+  | { pem: string; promise: Promise<CryptoKey> }
+  | undefined;
+let publicJwkCache:
+  | { pem: string; kid: string; promise: Promise<JWK> }
+  | undefined;
+let previousPublicJwkCache:
+  | { pem: string; kid: string; promise: Promise<JWK> }
+  | undefined;
 
 function normalizePem(value: string): string {
   return value.replace(/\\n/g, "\n").trim();
@@ -27,13 +35,22 @@ function hasAsymmetricJwtKeys(): boolean {
   return Boolean(env.JWT_PRIVATE_KEY && env.JWT_PUBLIC_KEY);
 }
 
+function hasPreviousPublicKey(): boolean {
+  return Boolean(env.JWT_PREVIOUS_PUBLIC_KEY && env.JWT_PREVIOUS_KEY_ID);
+}
+
 function getPrivateKey(): Promise<CryptoKey> {
   if (!env.JWT_PRIVATE_KEY) {
     throw new Error("JWT_PRIVATE_KEY is required for asymmetric JWT signing");
   }
 
-  privateKeyPromise ??= importPKCS8(normalizePem(env.JWT_PRIVATE_KEY), JWT_ALG);
-  return privateKeyPromise;
+  if (privateKeyCache?.pem !== env.JWT_PRIVATE_KEY) {
+    privateKeyCache = {
+      pem: env.JWT_PRIVATE_KEY,
+      promise: importPKCS8(normalizePem(env.JWT_PRIVATE_KEY), JWT_ALG),
+    };
+  }
+  return privateKeyCache.promise;
 }
 
 function getPublicKey(): Promise<CryptoKey> {
@@ -41,8 +58,27 @@ function getPublicKey(): Promise<CryptoKey> {
     throw new Error("JWT_PUBLIC_KEY is required for asymmetric JWT verification");
   }
 
-  publicKeyPromise ??= importSPKI(normalizePem(env.JWT_PUBLIC_KEY), JWT_ALG);
-  return publicKeyPromise;
+  if (publicKeyCache?.pem !== env.JWT_PUBLIC_KEY) {
+    publicKeyCache = {
+      pem: env.JWT_PUBLIC_KEY,
+      promise: importSPKI(normalizePem(env.JWT_PUBLIC_KEY), JWT_ALG),
+    };
+  }
+  return publicKeyCache.promise;
+}
+
+function getPreviousPublicKey(): Promise<CryptoKey> {
+  if (!env.JWT_PREVIOUS_PUBLIC_KEY) {
+    throw new Error("JWT_PREVIOUS_PUBLIC_KEY is not configured");
+  }
+
+  if (previousPublicKeyCache?.pem !== env.JWT_PREVIOUS_PUBLIC_KEY) {
+    previousPublicKeyCache = {
+      pem: env.JWT_PREVIOUS_PUBLIC_KEY,
+      promise: importSPKI(normalizePem(env.JWT_PREVIOUS_PUBLIC_KEY), JWT_ALG),
+    };
+  }
+  return previousPublicKeyCache.promise;
 }
 
 export interface TokenClaims {
@@ -62,24 +98,64 @@ export interface TokenPair {
 }
 
 /**
- * Return the public JWK used by consuming apps for local JWT verification.
+ * Return the current public JWK used by consuming apps for local JWT verification.
  */
 export async function getPublicJwk(): Promise<JWK> {
   if (!hasAsymmetricJwtKeys()) {
     throw new Error("JWKS is unavailable until JWT_PRIVATE_KEY and JWT_PUBLIC_KEY are configured");
   }
 
-  publicJwkPromise ??= getPublicKey().then(async (key) => {
-    const jwk = await exportJWK(key);
-    return {
-      ...jwk,
+  if (
+    publicJwkCache?.pem !== env.JWT_PUBLIC_KEY ||
+    publicJwkCache?.kid !== env.JWT_KEY_ID
+  ) {
+    publicJwkCache = {
+      pem: env.JWT_PUBLIC_KEY!,
       kid: env.JWT_KEY_ID,
-      alg: JWT_ALG,
-      use: "sig",
+      promise: getPublicKey().then(async (key) => {
+        const jwk = await exportJWK(key);
+        return {
+          ...jwk,
+          kid: env.JWT_KEY_ID,
+          alg: JWT_ALG,
+          use: "sig",
+        };
+      }),
     };
-  });
+  }
 
-  return publicJwkPromise;
+  return publicJwkCache.promise;
+}
+
+/**
+ * Return all active public JWKs (current key plus optional previous key during
+ * rotation overlap) for publication at /.well-known/jwks.json.
+ */
+export async function getPublicJwks(): Promise<JWK[]> {
+  const current = await getPublicJwk();
+  if (!hasPreviousPublicKey()) return [current];
+
+  if (
+    !previousPublicJwkCache ||
+    previousPublicJwkCache.pem !== env.JWT_PREVIOUS_PUBLIC_KEY ||
+    previousPublicJwkCache.kid !== env.JWT_PREVIOUS_KEY_ID
+  ) {
+    previousPublicJwkCache = {
+      pem: env.JWT_PREVIOUS_PUBLIC_KEY!,
+      kid: env.JWT_PREVIOUS_KEY_ID!,
+      promise: getPreviousPublicKey().then(async (key) => {
+        const jwk = await exportJWK(key);
+        return {
+          ...jwk,
+          kid: env.JWT_PREVIOUS_KEY_ID!,
+          alg: JWT_ALG,
+          use: "sig",
+        };
+      }),
+    };
+  }
+
+  return [current, await previousPublicJwkCache.promise];
 }
 
 /**
@@ -117,7 +193,7 @@ export async function verifyAccessToken(
   audience?: string
 ): Promise<TokenPayload> {
   const issuer = jwtIssuer;
-  const { alg } = decodeProtectedHeader(token);
+  const { alg, kid } = decodeProtectedHeader(token);
 
   // Pin the algorithm to the key type so a token can never pick
   // which key it gets verified against
@@ -143,7 +219,12 @@ export async function verifyAccessToken(
     throw new Error(`Unsupported token algorithm: ${alg}`);
   }
 
-  const { payload } = await jwtVerify(token, await getPublicKey(), {
+  const key =
+    hasPreviousPublicKey() && kid === env.JWT_PREVIOUS_KEY_ID
+      ? await getPreviousPublicKey()
+      : await getPublicKey();
+
+  const { payload } = await jwtVerify(token, key, {
     issuer,
     audience,
     algorithms: [JWT_ALG],

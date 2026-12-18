@@ -4,9 +4,9 @@ The platform holds four secrets an operator may need to rotate. Only one of them
 
 ## The signing key (Ed25519)
 
-JWKS publishes a single key, so rotation is a swap rather than an overlap.
+JWKS supports publishing two public keys at once (`JWT_PUBLIC_KEY` / `JWT_KEY_ID` plus optional `JWT_PREVIOUS_PUBLIC_KEY` / `JWT_PREVIOUS_KEY_ID`), so routine rotation is zero-downtime with no forced logouts.
 
-### Routine rotation
+### Routine rotation (zero-downtime overlap)
 
 1. Generate a new pair:
 
@@ -15,22 +15,22 @@ JWKS publishes a single key, so rotation is a swap rather than an overlap.
    openssl pkey -in jwt-private.pem -pubout -out jwt-public.pem
    ```
 
-2. Update `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` and bump `JWT_KEY_ID` (for example `identity-platform-v1` to `identity-platform-v2`). The `kid` bump is not cosmetic, it is what tells consumers a new key exists
-3. Restart the service
+2. Move the old `JWT_PUBLIC_KEY` and `JWT_KEY_ID` into `JWT_PREVIOUS_PUBLIC_KEY` and `JWT_PREVIOUS_KEY_ID`
+3. Set the new `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` and bumped `JWT_KEY_ID` (for example `identity-platform-v1` to `identity-platform-v2`). The `kid` bump is required so consumers fetch the new key on first sight
+4. Restart the service. New access tokens are signed with the new key while `/.well-known/jwks.json` and platform verification accept both keys
+5. After at least `JWT_ACCESS_EXPIRY` plus the JWKS cache window (20 minutes for the default 15 minute access token TTL), unset `JWT_PREVIOUS_PUBLIC_KEY` and `JWT_PREVIOUS_KEY_ID` and restart again
 
 ### What consumers experience
 
-Access tokens signed by the old key fail verification from the restart until they would have expired anyway, at most one access token lifetime (15 minutes by default). The SDK does not refresh on its own: recovery relies on the application refreshing when it sees a 401, the standard pattern, after which the refresh returns a token signed by the new key. Refresh tokens are opaque database state and are untouched by rotation.
+During the overlap window, in-flight tokens signed with the previous `kid` continue verifying both locally through JWKS and remotely on the platform without interruption. Once a consumer receives a token signed with the new `kid`, its JWKS client refetches `/.well-known/jwks.json` and caches both keys.
 
-The SDK's JWKS client fetches keys by `kid` and refetches the key set when it sees an unfamiliar one, so the new key propagates on first contact. The JWKS response is cacheable for 300 seconds, which only delays consumers that ignore `kid` and blindly cache, the SDK is not among them.
-
-Rotate during low traffic if the brief burst of forced refreshes matters to you.
+If you skip `JWT_PREVIOUS_*` and perform a single-key swap instead, tokens signed by the old key immediately fail verification as `TOKEN_INVALID` (not `TOKEN_EXPIRED`). Because compliant consumers only refresh on `TOKEN_EXPIRED` and log users out on `TOKEN_INVALID`, always use the dual-key overlap for routine rotations.
 
 ### Compromise rotation
 
-If the private key may have been exposed, the swap alone is not enough, because the attacker can mint tokens until the restart and hold refresh capable sessions afterward. Do both:
+If the private key may have been exposed, do NOT keep the compromised key in `JWT_PREVIOUS_PUBLIC_KEY`. Do both:
 
-1. Rotate as above, immediately, off schedule
+1. Perform an immediate single-key swap (unset any `JWT_PREVIOUS_*` variables, replace `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` and bump `JWT_KEY_ID`) and restart
 2. Revoke every active session so all outstanding refresh tokens die:
 
    ```sql
