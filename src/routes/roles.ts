@@ -12,7 +12,7 @@ import { eq, and, inArray } from "drizzle-orm";
 import { authenticate, authenticatedClientId } from "../middleware/authenticate";
 import { apiLimiter } from "../middleware/rateLimit";
 import { requirePermission } from "../middleware/authorize";
-import { audit, auditActor } from "../services/audit";
+import { audit, auditActor, auditBatch } from "../services/audit";
 import { AppError } from "../utils/errors";
 
 const router = Router();
@@ -143,16 +143,18 @@ router.post(
       .onConflictDoNothing()
       .returning();
 
-    for (const perm of created) {
-      await audit(req, {
+    const actor = auditActor(req);
+    await auditBatch(
+      req,
+      created.map((perm) => ({
         clientId,
         action: "permission.created",
-        ...auditActor(req),
+        ...actor,
         targetType: "permission",
         targetId: perm.id,
         details: { resource: perm.resource, action: perm.action },
-      });
-    }
+      }))
+    );
 
     res.status(201).json({ created: created.length, permissions: created });
   }
@@ -167,29 +169,38 @@ router.get(
   async (req: Request, res: Response) => {
     const clientId = authenticatedClientId(req);
 
-    const clientRoles = await db
-      .select()
+    const rows = await db
+      .select({
+        role: roles,
+        permission: {
+          id: permissions.id,
+          resource: permissions.resource,
+          action: permissions.action,
+        },
+      })
       .from(roles)
+      .leftJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+      .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
       .where(eq(roles.clientId, clientId));
 
-    // Attach permissions to each role
-    const rolesWithPerms = await Promise.all(
-      clientRoles.map(async (role) => {
-        const perms = await db
-          .select({
-            id: permissions.id,
-            resource: permissions.resource,
-            action: permissions.action,
-          })
-          .from(rolePermissions)
-          .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
-          .where(eq(rolePermissions.roleId, role.id));
+    const byRole = new Map<
+      string,
+      typeof rows[number]["role"] & {
+        permissions: { id: string; resource: string; action: string }[];
+      }
+    >();
+    for (const row of rows) {
+      let entry = byRole.get(row.role.id);
+      if (!entry) {
+        entry = { ...row.role, permissions: [] };
+        byRole.set(row.role.id, entry);
+      }
+      if (row.permission?.id) {
+        entry.permissions.push(row.permission);
+      }
+    }
 
-        return { ...role, permissions: perms };
-      })
-    );
-
-    res.json(rolesWithPerms);
+    res.json([...byRole.values()]);
   }
 );
 

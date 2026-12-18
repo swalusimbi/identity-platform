@@ -23,6 +23,20 @@ export function generateApiKey(): {
   return { key, prefix, hash };
 }
 
+export const LAST_USED_UPDATE_INTERVAL_MS = 60_000;
+
+/**
+ * Only persist api_keys.last_used_at when never recorded or older than
+ * LAST_USED_UPDATE_INTERVAL_MS to avoid per-request MVCC write amplification.
+ */
+export function shouldUpdateLastUsedAt(
+  lastUsedAt: Date | null,
+  now: Date = new Date()
+): boolean {
+  if (!lastUsedAt) return true;
+  return now.getTime() - lastUsedAt.getTime() >= LAST_USED_UPDATE_INTERVAL_MS;
+}
+
 export function hashApiKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
 }

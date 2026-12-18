@@ -32,6 +32,9 @@ export class AppError extends Error {
   static badGateway(message: string, code: string) {
     return new AppError(502, message, code);
   }
+  static serviceUnavailable(message: string, code: string) {
+    return new AppError(503, message, code);
+  }
 }
 
 /**

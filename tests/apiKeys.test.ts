@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import request from "supertest";
 import app from "../src/app";
-import { hasScope } from "../src/services/apiKey";
+import { hasScope, shouldUpdateLastUsedAt } from "../src/services/apiKey";
+import { createConcurrencyGate } from "../src/services/password";
+import { AppError } from "../src/utils/errors";
 import {
   createTestClient,
   registerTestUser,
@@ -249,5 +251,85 @@ describe("API keys", () => {
       .set("Authorization", `Bearer ${admin.accessToken} extra`);
     expect(extraToken.status).toBe(401);
     expect(extraToken.body.code).toBe("INVALID_AUTHORIZATION");
+  });
+
+  it("throttles api_keys.last_used_at updates to once per minute", async () => {
+    const now = new Date("2026-12-18T12:00:00.000Z");
+    expect(shouldUpdateLastUsedAt(null, now)).toBe(true);
+    expect(shouldUpdateLastUsedAt(new Date(now.getTime() - 10_000), now)).toBe(false);
+    expect(shouldUpdateLastUsedAt(new Date(now.getTime() - 60_000), now)).toBe(true);
+
+    const created = await request(app)
+      .post("/api-keys")
+      .set(auth(admin.accessToken))
+      .send({ name: "throttle-key", scopes: ["roles:read"] });
+    expect(created.status).toBe(201);
+
+    // First verify sets last_used_at
+    const first = await request(app)
+      .post("/auth/verify")
+      .send({ apiKey: created.body.key, audience: client.clientId });
+    expect(first.body.valid).toBe(true);
+
+    const { db } = await import("../src/db");
+    const { apiKeys } = await import("../src/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const recentStamp = new Date(Date.now() - 5_000);
+    await db
+      .update(apiKeys)
+      .set({ lastUsedAt: recentStamp })
+      .where(eq(apiKeys.id, created.body.id));
+
+    // Second verify within 60s must leave last_used_at unchanged
+    const second = await request(app)
+      .post("/auth/verify")
+      .send({ apiKey: created.body.key, audience: client.clientId });
+    expect(second.body.valid).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const [row] = await db
+      .select({ lastUsedAt: apiKeys.lastUsedAt })
+      .from(apiKeys)
+      .where(eq(apiKeys.id, created.body.id));
+    expect(row.lastUsedAt?.getTime()).toBe(recentStamp.getTime());
+  });
+
+  it("bounds concurrent Argon2 work and fast-fails overflow with 503 SERVICE_BUSY", async () => {
+    const gate = createConcurrencyGate(2, 1);
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let maxSeen = 0;
+
+    const hold = () =>
+      gate(async () => {
+        active += 1;
+        maxSeen = Math.max(maxSeen, active);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        active -= 1;
+        return "ok";
+      });
+
+    const p1 = hold();
+    const p2 = hold();
+    const p3 = hold(); // queued (1/1)
+
+    // 4th exceeds queue cap and fails fast with 503 SERVICE_BUSY
+    await expect(hold()).rejects.toMatchObject({
+      statusCode: 503,
+      code: "SERVICE_BUSY",
+    });
+    expect(
+      await hold().catch((err) => err instanceof AppError)
+    ).toBe(true);
+
+    expect(maxSeen).toBe(2);
+    while (releases.length > 0 || active > 0) {
+      const next = releases.shift();
+      if (next) next();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    await expect(Promise.all([p1, p2, p3])).resolves.toEqual(["ok", "ok", "ok"]);
+    expect(maxSeen).toBe(2);
   });
 });

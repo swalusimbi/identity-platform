@@ -90,19 +90,37 @@ router.get(
   async (req: Request, res: Response) => {
     const clientId = authenticatedClientId(req);
 
-    const accounts = await db
-      .select()
+    const rows = await db
+      .select({
+        account: serviceAccounts,
+        roleId: serviceAccountRoles.roleId,
+      })
       .from(serviceAccounts)
+      .leftJoin(
+        serviceAccountRoles,
+        and(
+          eq(serviceAccountRoles.serviceAccountId, serviceAccounts.id),
+          eq(serviceAccountRoles.clientId, clientId)
+        )
+      )
       .where(eq(serviceAccounts.clientId, clientId));
 
-    const withRoles = await Promise.all(
-      accounts.map(async (account) => ({
-        ...account,
-        roleIds: await serviceAccountRoleIds(account.id, clientId),
-      }))
-    );
+    const byAccount = new Map<
+      string,
+      typeof rows[number]["account"] & { roleIds: string[] }
+    >();
+    for (const row of rows) {
+      let entry = byAccount.get(row.account.id);
+      if (!entry) {
+        entry = { ...row.account, roleIds: [] };
+        byAccount.set(row.account.id, entry);
+      }
+      if (row.roleId) {
+        entry.roleIds.push(row.roleId);
+      }
+    }
 
-    res.json(withRoles);
+    res.json([...byAccount.values()]);
   }
 );
 
