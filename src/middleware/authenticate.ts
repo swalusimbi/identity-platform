@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyAccessToken, TokenPayload } from "../services/token";
-import { hashApiKey } from "../services/apiKey";
+import { hashApiKey, shouldUpdateLastUsedAt } from "../services/apiKey";
 import { db } from "../db";
 import { apiKeys, clients, serviceAccounts } from "../db/schema";
 import { eq, and } from "drizzle-orm";
@@ -47,9 +47,18 @@ export async function authenticate(
   const authHeader = req.headers.authorization;
   if (!authHeader) throw AppError.unauthorized("Missing authorization header", "UNAUTHENTICATED");
 
-  const [scheme, token] = authHeader.split(" ");
+  const match = authHeader.trim().match(/^(Bearer|ApiKey)\s+(\S+)$/i);
+  if (!match) {
+    throw AppError.unauthorized(
+      "Invalid authorization scheme. Use: Bearer <jwt> or ApiKey <key>",
+      "INVALID_AUTHORIZATION"
+    );
+  }
 
-  if (scheme === "Bearer" && token) {
+  const scheme = match[1].toLowerCase();
+  const token = match[2];
+
+  if (scheme === "bearer") {
     // JWT authentication
     try {
       req.user = await verifyAccessToken(token) as Express.IdentityPlatformUser;
@@ -64,64 +73,63 @@ export async function authenticate(
     }
   }
 
-  if (scheme === "ApiKey" && token) {
-    // API key authentication
+  if (scheme === "apikey") {
+    // API key authentication — single joined lookup across key, active client
+    // and optional active service account.
     const hash = hashApiKey(token);
     const now = new Date();
 
-    const [key] = await db
-      .select()
+    const [matched] = await db
+      .select({
+        key: apiKeys,
+        serviceAccount: {
+          id: serviceAccounts.id,
+          name: serviceAccounts.name,
+        },
+      })
       .from(apiKeys)
-      .where(
+      .innerJoin(
+        clients,
+        and(eq(clients.id, apiKeys.clientId), eq(clients.isActive, true))
+      )
+      .leftJoin(
+        serviceAccounts,
         and(
-          eq(apiKeys.keyHash, hash),
-          eq(apiKeys.revoked, false)
+          eq(serviceAccounts.id, apiKeys.serviceAccountId),
+          eq(serviceAccounts.clientId, apiKeys.clientId),
+          eq(serviceAccounts.isActive, true)
         )
       )
+      .where(and(eq(apiKeys.keyHash, hash), eq(apiKeys.revoked, false)))
       .limit(1);
 
+    const key = matched?.key;
     if (!key) throw AppError.unauthorized("Invalid API key", "INVALID_API_KEY");
     if (key.expiresAt && key.expiresAt < now)
       throw AppError.unauthorized("API key expired", "API_KEY_EXPIRED");
-
-    // A deactivated client shuts its whole silo. API keys are checked
-    // per request, so deactivation reaches them immediately, unlike
-    // access tokens which ride out their TTL.
-    const [owningClient] = await db
-      .select({ isActive: clients.isActive })
-      .from(clients)
-      .where(eq(clients.id, key.clientId))
-      .limit(1);
-
-    if (!owningClient?.isActive) throw AppError.unauthorized("Invalid API key", "INVALID_API_KEY");
 
     let scopes = key.scopes || [];
     let serviceAccountName: string | undefined;
 
     if (key.serviceAccountId) {
-      const [serviceAccount] = await db
-        .select()
-        .from(serviceAccounts)
-        .where(
-          and(
-            eq(serviceAccounts.id, key.serviceAccountId),
-            eq(serviceAccounts.clientId, key.clientId),
-            eq(serviceAccounts.isActive, true)
-          )
-        )
-        .limit(1);
-
-      if (!serviceAccount) throw AppError.unauthorized("Invalid API key", "INVALID_API_KEY");
-      scopes = await getServiceAccountPermissions(serviceAccount.id, key.clientId);
-      serviceAccountName = serviceAccount.name;
+      if (!matched.serviceAccount?.id) {
+        throw AppError.unauthorized("Invalid API key", "INVALID_API_KEY");
+      }
+      scopes = await getServiceAccountPermissions(
+        matched.serviceAccount.id,
+        key.clientId
+      );
+      serviceAccountName = matched.serviceAccount.name;
     }
 
-    // Update last used timestamp (fire-and-forget)
-    db.update(apiKeys)
-      .set({ lastUsedAt: now })
-      .where(eq(apiKeys.id, key.id))
-      .execute()
-      .catch(() => {}); // Non-blocking
+    // Throttle lastUsedAt writes to at most once per minute (fire-and-forget)
+    if (shouldUpdateLastUsedAt(key.lastUsedAt, now)) {
+      db.update(apiKeys)
+        .set({ lastUsedAt: now })
+        .where(eq(apiKeys.id, key.id))
+        .execute()
+        .catch(() => {}); // Non-blocking
+    }
 
     req.apiKey = {
       id: key.id,

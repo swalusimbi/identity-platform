@@ -33,6 +33,10 @@ describe("live API docs", () => {
     expect(res.body.components.schemas.AuthTokenResponse.example).toBeDefined();
     expect(res.body.components.schemas.CreateApiKeyResponse.example).toBeDefined();
     expect(res.body.components.schemas.CreateClientResponse.example).toBeDefined();
+    expect(res.body.paths["/auth/oauth/{provider}/callback"].get.responses["409"]).toBeUndefined();
+    expect(res.body.paths["/roles"].get.responses["429"]).toBeDefined();
+    expect(res.body.paths["/clients"].get.responses["429"]).toBeDefined();
+    expect(res.body.paths["/auth/password/change"].post.responses["429"]).toBeDefined();
   });
 
   it("serves the docs viewer without inline scripts", async () => {

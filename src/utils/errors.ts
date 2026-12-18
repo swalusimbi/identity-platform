@@ -32,6 +32,29 @@ export class AppError extends Error {
   static badGateway(message: string, code: string) {
     return new AppError(502, message, code);
   }
+  static serviceUnavailable(message: string, code: string) {
+    return new AppError(503, message, code);
+  }
+}
+
+/**
+ * Detect Postgres unique constraint violations (SQLSTATE 23505), whether
+ * raised directly by postgres.js or wrapped in DrizzleQueryError.cause.
+ */
+export function isUniqueViolation(err: unknown, constraint?: string): boolean {
+  const candidates = [err, (err as { cause?: unknown } | null)?.cause];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const pg = candidate as {
+      code?: unknown;
+      constraint_name?: unknown;
+      constraint?: unknown;
+    };
+    if (pg.code !== "23505") continue;
+    if (!constraint) return true;
+    return pg.constraint_name === constraint || pg.constraint === constraint;
+  }
+  return false;
 }
 
 interface ExposedClientError extends Error {

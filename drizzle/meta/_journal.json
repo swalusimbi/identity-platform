@@ -64,6 +64,20 @@
       "when": 1783688047771,
       "tag": "0008_naive_payback",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797442222871,
+      "tag": "0009_fat_phalanx",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797547081126,
+      "tag": "0010_nostalgic_callisto",
+      "breakpoints": true
     }
   ]
 }

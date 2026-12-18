@@ -50,6 +50,38 @@ export async function audit(req: Request, event: AuditEvent): Promise<void> {
 }
 
 /**
+ * Batch-insert multiple audit events in a single query. Same failure
+ * tolerance as audit(): a failed write logs loudly and never fails the
+ * operation it records.
+ */
+export async function auditBatch(
+  req: Request,
+  events: AuditEvent[]
+): Promise<void> {
+  if (events.length === 0) return;
+
+  try {
+    const ip = req.ip;
+    const userAgent = req.headers["user-agent"];
+    await db.insert(auditLogs).values(
+      events.map((event) => ({
+        clientId: event.clientId,
+        action: event.action,
+        actorType: event.actorType,
+        actorId: event.actorId,
+        targetType: event.targetType,
+        targetId: event.targetId,
+        ip,
+        userAgent,
+        details: event.details,
+      }))
+    );
+  } catch (err) {
+    console.error(`Audit batch write failed (${events.length} events):`, err);
+  }
+}
+
+/**
  * Resolve the acting principal from an authenticated request.
  * Use after authenticate(), where req.user or req.apiKey is set.
  */

@@ -8,13 +8,14 @@
  *   DATABASE_URL=postgresql://... npx tsx scripts/baseline-migrations.ts
  *   DATABASE_URL=postgresql://... npx tsx scripts/baseline-migrations.ts --apply
  */
+import "dotenv/config";
 import postgres from "postgres";
 import {
   detectAppliedMigrations,
   baselineJournal,
   journalExists,
   databaseIsPopulated,
-  assertJournalMatchesSchemaPrefix,
+  assertJournalIntegrity,
 } from "../src/db/adoption";
 
 async function main() {
@@ -27,7 +28,7 @@ async function main() {
 
   try {
     if (await journalExists(sql)) {
-      await assertJournalMatchesSchemaPrefix(sql);
+      await assertJournalIntegrity(sql);
       console.log(
         "A complete migrations journal already exists, nothing to baseline."
       );

@@ -14,7 +14,7 @@ import { eq, and } from "drizzle-orm";
 import { createAccountToken } from "../services/accountToken";
 import { sendMail } from "../services/mailer";
 import { audit } from "../services/audit";
-import { AppError } from "../utils/errors";
+import { AppError, isUniqueViolation } from "../utils/errors";
 import { env } from "../utils/env";
 import { apiLimiter } from "../middleware/rateLimit";
 
@@ -261,54 +261,70 @@ router.post("/:id/bootstrap", async (req: Request, res: Response) => {
     throw AppError.conflict("Email already registered for this client", "EMAIL_EXISTS");
   }
 
-  // Management permissions and role, tolerant of reruns
-  await db
-    .insert(permissions)
-    .values(MANAGEMENT_PERMISSIONS.map((p) => ({ ...p, clientId: client.id })))
-    .onConflictDoNothing();
+  // Management permissions, role and first admin, all in one transaction
+  let admin: { id: string; email: string };
+  let role: { id: string; name: string };
+  let mgmtPerms: { id: string; resource: string; action: string }[];
+  try {
+    ({ admin, role, mgmtPerms } = await db.transaction(async (tx) => {
+      await tx
+        .insert(permissions)
+        .values(MANAGEMENT_PERMISSIONS.map((p) => ({ ...p, clientId: client.id })))
+        .onConflictDoNothing();
 
-  const clientPerms = await db
-    .select()
-    .from(permissions)
-    .where(eq(permissions.clientId, client.id));
-  const mgmtPerms = clientPerms.filter((p) =>
-    MANAGEMENT_PERMISSIONS.some(
-      (m) => m.resource === p.resource && m.action === p.action
-    )
-  );
+      const clientPerms = await tx
+        .select({
+          id: permissions.id,
+          resource: permissions.resource,
+          action: permissions.action,
+        })
+        .from(permissions)
+        .where(eq(permissions.clientId, client.id));
+      const resolvedPerms = clientPerms.filter((p) =>
+        MANAGEMENT_PERMISSIONS.some(
+          (m) => m.resource === p.resource && m.action === p.action
+        )
+      );
 
-  let [role] = await db
-    .select()
-    .from(roles)
-    .where(and(eq(roles.clientId, client.id), eq(roles.name, body.roleName)))
-    .limit(1);
+      await tx
+        .insert(roles)
+        .values({
+          clientId: client.id,
+          name: body.roleName,
+          description: "Tenant administration",
+          isDefault: false,
+        })
+        .onConflictDoNothing();
 
-  if (!role) {
-    [role] = await db
-      .insert(roles)
-      .values({
-        clientId: client.id,
-        name: body.roleName,
-        description: "Tenant administration",
-        isDefault: false,
-      })
-      .returning();
+      const [resolvedRole] = await tx
+        .select({ id: roles.id, name: roles.name })
+        .from(roles)
+        .where(and(eq(roles.clientId, client.id), eq(roles.name, body.roleName)))
+        .limit(1);
+
+      await tx
+        .insert(rolePermissions)
+        .values(resolvedPerms.map((p) => ({ roleId: resolvedRole.id, permissionId: p.id })))
+        .onConflictDoNothing();
+
+      // The admin sets their password through the emailed invite link
+      const [createdAdmin] = await tx
+        .insert(users)
+        .values({ clientId: client.id, email })
+        .returning({ id: users.id, email: users.email });
+
+      await tx
+        .insert(userRoles)
+        .values({ userId: createdAdmin.id, roleId: resolvedRole.id, clientId: client.id });
+
+      return { admin: createdAdmin, role: resolvedRole, mgmtPerms: resolvedPerms };
+    }));
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      throw AppError.conflict("Email already registered for this client", "EMAIL_EXISTS");
+    }
+    throw err;
   }
-
-  await db
-    .insert(rolePermissions)
-    .values(mgmtPerms.map((p) => ({ roleId: role.id, permissionId: p.id })))
-    .onConflictDoNothing();
-
-  // The admin sets their password through the emailed invite link
-  const [admin] = await db
-    .insert(users)
-    .values({ clientId: client.id, email })
-    .returning({ id: users.id, email: users.email });
-
-  await db
-    .insert(userRoles)
-    .values({ userId: admin.id, roleId: role.id, clientId: client.id });
 
   const token = await createAccountToken(admin.id, "password_reset", 24);
   const link = new URL(client.passwordResetUrl);
@@ -368,6 +384,10 @@ router.get("/", async (req: Request, res: Response) => {
       clientId: clients.clientId,
       isPublic: clients.isPublic,
       isActive: clients.isActive,
+      allowUserRegistration: clients.allowUserRegistration,
+      redirectUris: clients.redirectUris,
+      passwordResetUrl: clients.passwordResetUrl,
+      emailVerifyUrl: clients.emailVerifyUrl,
       createdAt: clients.createdAt,
     })
     .from(clients);

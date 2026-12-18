@@ -49,8 +49,8 @@ The tool aborts when the schema matches a later migration but not an earlier one
 
 The baseline writes the journal table and all its rows in one transaction, so an interruption commits everything or nothing, you cannot be left with a half written journal. Two things enforce this:
 
-- `db:baseline --apply` validates an existing journal against the schema's expected migration prefix. A complete journal is a safe no-op while an incomplete or inconsistent journal is rejected
-- `db:migrate` performs the same prefix validation before applying anything. It compares row counts, migration timestamps and migration file hashes, then points here when recovery is required
+- `db:baseline --apply` validates an existing journal against the leading entries and SHA-256 hashes of `drizzle/meta/_journal.json`. A valid journal is a safe no-op while an empty, ahead or inconsistent journal is rejected
+- `db:migrate` performs the same journal integrity check before applying pending migrations without re-probing legacy adoption markers, so newer index-only migrations and column drops apply cleanly
 
 If you hit that refusal, the journal is untrustworthy. Drop it and baseline again from a known good schema:
 

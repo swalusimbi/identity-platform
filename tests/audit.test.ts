@@ -254,4 +254,57 @@ describe("GET /audit read API", () => {
     const ids2 = page2.body.entries.map((e: { id: string }) => e.id);
     for (const id of ids2) expect(ids1).not.toContain(id);
   });
+
+  it("pages deterministically across identical timestamps with nextCursor", async () => {
+    const tieClient = await createTestClient("audit-tie-app");
+    await seedDefaultRole(tieClient.id, [
+      { resource: "audit", action: "read" },
+    ], "audit-tie-default");
+    const tieReader = await registerTestUser(tieClient, "audit-tie@example.com");
+
+    // Insert 5 rows sharing the exact same millisecond timestamp
+    const fixedTime = new Date("2026-01-01T12:00:00.123Z");
+    const inserted = await db
+      .insert(auditLogs)
+      .values(
+        Array.from({ length: 5 }, (_, idx) => ({
+          clientId: tieClient.id,
+          action: "tie.event",
+          actorType: "user",
+          actorId: tieReader.id,
+          details: { idx },
+          createdAt: fixedTime,
+        }))
+      )
+      .returning({ id: auditLogs.id });
+    const expectedIds = inserted.map((r) => r.id).sort().reverse();
+
+    const collected: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+
+    do {
+      const url: string = cursor
+        ? `/audit?action=tie.event&limit=2&cursor=${encodeURIComponent(cursor)}`
+        : "/audit?action=tie.event&limit=2";
+      const res = await request(app).get(url).set(auth(tieReader.accessToken));
+      expect(res.status).toBe(200);
+      collected.push(...res.body.entries.map((e: { id: string }) => e.id));
+      cursor = res.body.nextCursor;
+      pages += 1;
+      if (!cursor) {
+        expect(res.body.nextBefore).toBeNull();
+      }
+    } while (cursor);
+
+    expect(pages).toBe(3);
+    expect(collected).toEqual(expectedIds);
+
+    // Malformed cursor fails with 400 INVALID_CURSOR
+    const bad = await request(app)
+      .get("/audit?cursor=not-a-valid-cursor")
+      .set(auth(tieReader.accessToken));
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe("INVALID_CURSOR");
+  });
 });

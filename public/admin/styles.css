@@ -298,6 +298,41 @@ form.panel {
   margin-bottom: 14px;
 }
 
+.inline-form.three {
+  grid-template-columns: repeat(2, minmax(180px, 1fr)) auto;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.table-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.panel + .panel,
+.layout + .panel {
+  margin-top: 14px;
+}
+
+.pill-action {
+  min-height: 0;
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+}
+
+.pill-action:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
 .choice-list {
   display: grid;
   gap: 6px;

@@ -9,6 +9,7 @@ import {
   createTestClient,
   refreshOperationId,
   registerTestUser,
+  seedDefaultRole,
   uniqueIp,
   TestClient,
 } from "./helpers";
@@ -158,6 +159,52 @@ describe("password reset", () => {
 
   it("rejects garbage tokens", async () => {
     expect((await reset("not-a-token", "whatever-password")).status).toBe(401);
+  });
+
+  it("invalidates earlier reset tokens when a newer reset is requested", async () => {
+    const user = await registerTestUser(client, "reset-supersede@example.com");
+
+    await forgot(user.email);
+    const firstToken = lastMailToken();
+
+    await forgot(user.email);
+    const secondToken = lastMailToken();
+    expect(secondToken).not.toBe(firstToken);
+
+    const stale = await reset(firstToken, "should-not-work-1");
+    expect(stale.status).toBe(401);
+    expect(stale.body.code).toBe("INVALID_RESET_TOKEN");
+
+    const latest = await reset(secondToken, "latest-password-1");
+    expect(latest.status).toBe(200);
+    expect((await login(user.email, "latest-password-1")).status).toBe(200);
+  });
+
+  it("invalidates an earlier invite token when a newer reset is requested", async () => {
+    const inviteClient = await createTestClient("pw-reset-invite-app", {
+      passwordResetUrl: RESET_URL,
+    });
+    await seedDefaultRole(inviteClient.id, [
+      { resource: "users", action: "write" },
+    ]);
+    const admin = await registerTestUser(inviteClient, "invite-admin@example.com");
+
+    const provisioned = await request(app)
+      .post("/users")
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({ email: "invited-superseded@example.com", sendInvite: true });
+    expect(provisioned.status).toBe(201);
+    const inviteToken = lastMailToken();
+
+    await forgot("invited-superseded@example.com", inviteClient);
+    const resetToken = lastMailToken();
+
+    const staleInvite = await reset(inviteToken, "stale-invite-pw", inviteClient);
+    expect(staleInvite.status).toBe(401);
+    expect(staleInvite.body.code).toBe("INVALID_RESET_TOKEN");
+
+    const freshReset = await reset(resetToken, "fresh-reset-pw", inviteClient);
+    expect(freshReset.status).toBe(200);
   });
 });
 
@@ -325,5 +372,45 @@ describe("password change", () => {
       newPassword: "long-enough-password",
     });
     expect(res.status).toBe(401);
+  });
+
+  it("invalidates outstanding password reset tokens on password change", async () => {
+    const resetClient = await createTestClient("pw-change-burn-reset-app", {
+      passwordResetUrl: RESET_URL,
+    });
+    const user = await registerTestUser(resetClient, "burn-reset@example.com");
+
+    sentMails.length = 0;
+    const forgotRes = await request(app)
+      .post("/auth/password/forgot")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        email: user.email,
+        clientId: resetClient.clientId,
+        clientSecret: resetClient.clientSecret,
+      });
+    expect(forgotRes.status).toBe(200);
+    const pendingToken = lastMailToken();
+
+    const changeRes = await request(app)
+      .post("/auth/password/change")
+      .set("Authorization", `Bearer ${user.accessToken}`)
+      .send({
+        currentPassword: user.password,
+        newPassword: "changed-before-reset",
+      });
+    expect(changeRes.status).toBe(200);
+
+    const staleReset = await request(app)
+      .post("/auth/password/reset")
+      .set("X-Forwarded-For", uniqueIp())
+      .send({
+        token: pendingToken,
+        newPassword: "attacker-takeover-pw",
+        clientId: resetClient.clientId,
+        clientSecret: resetClient.clientSecret,
+      });
+    expect(staleReset.status).toBe(401);
+    expect(staleReset.body.code).toBe("INVALID_RESET_TOKEN");
   });
 });

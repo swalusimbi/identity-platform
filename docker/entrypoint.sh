@@ -14,8 +14,16 @@ if [ -z "$JWT_PRIVATE_KEY" ]; then
   mkdir -p /data/keys
   if [ ! -f /data/keys/jwt-private.pem ]; then
     echo "DEV_GENERATE_KEYS=1: generating a development signing pair..."
-    openssl genpkey -algorithm Ed25519 -out /data/keys/jwt-private.pem
-    openssl pkey -in /data/keys/jwt-private.pem -pubout -out /data/keys/jwt-public.pem
+    node -e '
+      const fs = require("fs");
+      const crypto = require("crypto");
+      const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519", {
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      });
+      fs.writeFileSync("/data/keys/jwt-private.pem", privateKey, { mode: 0o600 });
+      fs.writeFileSync("/data/keys/jwt-public.pem", publicKey, { mode: 0o644 });
+    '
   fi
   JWT_PRIVATE_KEY="$(cat /data/keys/jwt-private.pem)"
   JWT_PUBLIC_KEY="$(cat /data/keys/jwt-public.pem)"

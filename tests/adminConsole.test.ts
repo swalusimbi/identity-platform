@@ -33,4 +33,23 @@ describe("admin console", () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('id="clearCredentials"');
   });
+
+  it("includes client edit, role management and audit pagination controls", async () => {
+    const html = await request(app).get("/admin");
+    expect(html.status).toBe(200);
+    expect(html.text).toContain('id="editClientForm"');
+    expect(html.text).toContain('id="editRolePermissionsForm"');
+    expect(html.text).toContain('id="manageUserRolesForm"');
+    expect(html.text).toContain('id="manageServiceAccountRolesForm"');
+    expect(html.text).toContain('id="loadMoreAudit"');
+
+    const script = await request(app).get("/admin/app.js");
+    expect(script.status).toBe(200);
+    expect(script.text).toContain("client.isPublic");
+    expect(script.text).toContain("nextCursor");
+    expect(script.text).toContain("nextBefore");
+    expect(script.text).toContain("Overview failed:");
+    expect(script.text).toContain("/roles/assign");
+    expect(script.text).toContain("/roles/revoke");
+  });
 });

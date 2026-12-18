@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { verifyAccessToken, TokenPayload } from "../services/token";
-import { hashApiKey, hasScope } from "../services/apiKey";
+import { hashApiKey, hasScope, shouldUpdateLastUsedAt } from "../services/apiKey";
 import { db } from "../db";
 import { apiKeys, clients, serviceAccounts, users } from "../db/schema";
 import { eq, and } from "drizzle-orm";
@@ -118,12 +118,19 @@ router.post("/", async (req: Request, res: Response) => {
   // ─── API key verification ─────────────────────────────────
   if (apiKey) {
     const hash = hashApiKey(apiKey);
+    const now = new Date();
 
     // The join binds the key to the audience client AND requires that
-    // client to be active, so a deactivated tenant's keys stop
-    // verifying immediately, plain keys and service account keys alike
+    // client (and any owning service account) to be active, so a
+    // deactivated tenant or service account stops verifying immediately.
     const [matched] = await db
-      .select({ key: apiKeys })
+      .select({
+        key: apiKeys,
+        serviceAccount: {
+          id: serviceAccounts.id,
+          name: serviceAccounts.name,
+        },
+      })
       .from(apiKeys)
       .innerJoin(
         clients,
@@ -133,11 +140,19 @@ router.post("/", async (req: Request, res: Response) => {
           eq(clients.isActive, true)
         )
       )
+      .leftJoin(
+        serviceAccounts,
+        and(
+          eq(serviceAccounts.id, apiKeys.serviceAccountId),
+          eq(serviceAccounts.clientId, apiKeys.clientId),
+          eq(serviceAccounts.isActive, true)
+        )
+      )
       .where(and(eq(apiKeys.keyHash, hash), eq(apiKeys.revoked, false)))
       .limit(1);
     const key = matched?.key;
 
-    if (!key || (key.expiresAt && key.expiresAt < new Date())) {
+    if (!key || (key.expiresAt && key.expiresAt < now)) {
       res.json({
         valid: false,
         error: "Invalid or expired API key",
@@ -147,34 +162,16 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     let scopes = key.scopes || [];
-    let serviceAccount:
-      | { id: string; name: string; isActive: boolean }
-      | undefined;
+    let serviceAccount: { id: string; name: string } | undefined;
 
     if (key.serviceAccountId) {
-      const [account] = await db
-        .select({
-          id: serviceAccounts.id,
-          name: serviceAccounts.name,
-          isActive: serviceAccounts.isActive,
-        })
-        .from(serviceAccounts)
-        .where(
-          and(
-            eq(serviceAccounts.id, key.serviceAccountId),
-            eq(serviceAccounts.clientId, key.clientId),
-            eq(serviceAccounts.isActive, true)
-          )
-        )
-        .limit(1);
-
-      if (!account) {
+      if (!matched.serviceAccount?.id) {
         res.json({ valid: false, error: "Invalid or expired API key", code: "INVALID_API_KEY" });
         return;
       }
 
-      serviceAccount = account;
-      scopes = await getServiceAccountPermissions(account.id, key.clientId);
+      serviceAccount = matched.serviceAccount;
+      scopes = await getServiceAccountPermissions(serviceAccount.id, key.clientId);
     }
 
     // Check scope if required
@@ -188,12 +185,14 @@ router.post("/", async (req: Request, res: Response) => {
       return;
     }
 
-    // Update last used (fire-and-forget)
-    db.update(apiKeys)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiKeys.id, key.id))
-      .execute()
-      .catch(() => {});
+    // Throttle lastUsedAt writes to at most once per minute (fire-and-forget)
+    if (shouldUpdateLastUsedAt(key.lastUsedAt, now)) {
+      db.update(apiKeys)
+        .set({ lastUsedAt: now })
+        .where(eq(apiKeys.id, key.id))
+        .execute()
+        .catch(() => {});
+    }
 
     res.json({
       valid: true,

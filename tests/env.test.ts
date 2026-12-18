@@ -40,4 +40,52 @@ describe("environment guardrails", () => {
     expect(parseEnv({ ...base, BIND_HOST: "" }).BIND_HOST).toBeUndefined();
     expect(parseEnv({ ...base, BIND_HOST: "127.0.0.1" }).BIND_HOST).toBe("127.0.0.1");
   });
+
+  it("validates JWT_ACCESS_EXPIRY duration format", () => {
+    for (const valid of ["30s", "15m", "1h", "7d"]) {
+      expect(parseEnv({ ...base, JWT_ACCESS_EXPIRY: valid }).JWT_ACCESS_EXPIRY).toBe(valid);
+    }
+    for (const invalid of ["2 hours", "0m", "-5m", "15", "15ms", ""]) {
+      expect(() => parseEnv({ ...base, JWT_ACCESS_EXPIRY: invalid })).toThrow(
+        /JWT_ACCESS_EXPIRY/
+      );
+    }
+  });
+
+  it("validates JWT_PREVIOUS_PUBLIC_KEY and JWT_PREVIOUS_KEY_ID pairing", () => {
+    const valid = parseEnv({
+      ...base,
+      ...keys,
+      JWT_KEY_ID: "v2",
+      JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+      JWT_PREVIOUS_KEY_ID: "v1",
+    });
+    expect(valid.JWT_PREVIOUS_KEY_ID).toBe("v1");
+
+    expect(() =>
+      parseEnv({ ...base, ...keys, JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY })
+    ).toThrow(/configured together/);
+
+    expect(() =>
+      parseEnv({ ...base, ...keys, JWT_PREVIOUS_KEY_ID: "v1" })
+    ).toThrow(/configured together/);
+
+    expect(() =>
+      parseEnv({
+        ...base,
+        JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+        JWT_PREVIOUS_KEY_ID: "v1",
+      })
+    ).toThrow(/requires JWT_PRIVATE_KEY and JWT_PUBLIC_KEY/);
+
+    expect(() =>
+      parseEnv({
+        ...base,
+        ...keys,
+        JWT_KEY_ID: "v1",
+        JWT_PREVIOUS_PUBLIC_KEY: keys.JWT_PUBLIC_KEY,
+        JWT_PREVIOUS_KEY_ID: "v1",
+      })
+    ).toThrow(/must differ from JWT_KEY_ID/);
+  });
 });
